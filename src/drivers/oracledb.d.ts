@@ -87,6 +87,8 @@ declare module 'oracledb' {
       connectTimeout?: number;
       sslServerDNMatch?: boolean;
       expireTime?: number;
+      /** Shown as V$SESSION.PROGRAM (Thin mode). */
+      program?: string;
     }
 
     const thin: boolean;
@@ -130,4 +132,12 @@ declare module 'oracledb' {
 declare module 'oracledb/lib/impl/datahandlers/buffer.js' {
   /** The buffer class every Thin decoder extends; DB Deck replaces `parseOracleDate` on its prototype (oracleValues.ts). */
   export const BaseBuffer: { prototype: { parseOracleDate(buf: Buffer, useLocalTime?: boolean, useDbTz?: boolean): unknown } };
+}
+
+declare module 'oracledb/lib/thin/statement.js' {
+  /** Thin's statement; `_prepare` finds the bind placeholders the way Thin binds them (oracleLib.ts `bindNames`). */
+  export class Statement {
+    _prepare(sql: string): void;
+    bindInfoDict: Map<string, unknown>;
+  }
 }

@@ -202,7 +202,6 @@ export const DB_KINDS: DbKind[] = [
     sshLocalPort: true,
     readOnlyNote: ORACLE_READ_ONLY,
     urlExample: 'host:1521/FREEPDB1  or  oracle://user@host:1521/service',
-    hidden: true,
     docker: {
       // gvenzl/oracle-free and -xe (APP_USER, or SYSTEM with ORACLE_PASSWORD), container-registry.oracle.com/database/*.
       images: ['gvenzl/oracle-free', 'gvenzl/oracle-xe', 'database/free', 'database/express', 'database/enterprise'],
@@ -431,6 +430,6 @@ export const SERVER_TOOLS: Record<DbType, { processes: boolean; explainAnalyze: 
   sqlite: { processes: false, explainAnalyze: false, cancelQuery: false },
   // No Explain Analyze: SQL Server has no read-only transaction to run a statement in safely.
   sqlserver: { processes: true, explainAnalyze: false, cancelQuery: false },
-  // Phase 14b-3: no Explain Analyze (decision 8); ALTER SYSTEM CANCEL SQL (18c and later) cancels a statement.
+  // No Explain Analyze: a read-only transaction doesn't stop DDL. ALTER SYSTEM CANCEL SQL (18c and later) cancels a statement.
   oracle: { processes: true, explainAnalyze: false, cancelQuery: true },
 };
