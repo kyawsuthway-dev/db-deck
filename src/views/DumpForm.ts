@@ -58,7 +58,7 @@ export class DumpForms implements vscode.Disposable {
 
   /** `only`: the right-clicked table, preselected alone (when the form isn't open already). */
   open(connectionId: string, only?: TableInfo): void {
-    if (!this.manager.get(connectionId)) return;
+    if (!this.manager.getSql(connectionId)) return;
     this.forms.open(connectionId, () => new DumpFormPanel(this.extensionUri, this.manager, connectionId, only));
   }
 
@@ -82,7 +82,7 @@ class DumpFormPanel extends FormPanel<DumpMessage> {
     private readonly connectionId: string,
     private readonly only?: TableInfo,
   ) {
-    super(extensionUri, 'dbDeck.dumpForm', `Dump ${manager.get(connectionId)?.name ?? ''}`, 'dumpForm');
+    super(extensionUri, 'dbDeck.dumpForm', `Dump ${manager.getSql(connectionId)?.name ?? ''}`, 'dumpForm');
     this.panel.onDidDispose(() => (this.cancelled = true));
   }
 
@@ -107,7 +107,7 @@ class DumpFormPanel extends FormPanel<DumpMessage> {
   }
 
   private async init(): Promise<void> {
-    const config = this.manager.get(this.connectionId);
+    const config = this.manager.getSql(this.connectionId);
     if (!config) return this.dispose();
     const kind = DB_KINDS.find((k) => k.type === config.type);
     const base = {
@@ -140,7 +140,7 @@ class DumpFormPanel extends FormPanel<DumpMessage> {
 
   private async dump(rawContent: unknown, rawKeys: unknown, rawFile: unknown): Promise<void> {
     if (this.running) return;
-    const config = this.manager.get(this.connectionId);
+    const config = this.manager.getSql(this.connectionId);
     if (!config) return this.dispose();
     const content = rawContent === 'all' || rawContent === 'structure' || rawContent === 'data' ? rawContent : undefined;
     const keys = Array.isArray(rawKeys) ? rawKeys.filter((k): k is string => typeof k === 'string' && /^\d+$/.test(k) && +k < this.objects.length) : [];

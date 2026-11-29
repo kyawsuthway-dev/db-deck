@@ -1,4 +1,4 @@
-import type { DbType } from '../types';
+import type { SqlDbType } from '../types';
 
 /** One statement's place in a script. Offsets are UTF-16 indexes into the script. */
 export interface StatementRange {
@@ -21,7 +21,7 @@ export interface StatementRange {
  * trigger, type body) ends at a `/` alone on a line, or else at the `;` after the `END` that closes it, and keeps that
  * `;` (PL/SQL needs it); `q'[…]'` strings are skipped. Statements that are empty or only comments are dropped.
  */
-export function splitSql(sql: string, dialect: DbType): string[] {
+export function splitSql(sql: string, dialect: SqlDbType): string[] {
   return splitSqlRanges(sql, dialect).map((r) => r.text);
 }
 
@@ -52,12 +52,12 @@ export function splitBatches(sql: string): Batch[] {
 }
 
 /** `splitSql`, with where each statement is in the script (run at cursor, CodeLens). */
-export function splitSqlRanges(sql: string, dialect: DbType): StatementRange[] {
+export function splitSqlRanges(sql: string, dialect: SqlDbType): StatementRange[] {
   return scan(sql, dialect).statements;
 }
 
 /** False when `offset` (a cursor position) is inside a string, quoted identifier, dollar quote or comment. */
-export function codeAt(sql: string, offset: number, dialect: DbType): boolean {
+export function codeAt(sql: string, offset: number, dialect: SqlDbType): boolean {
   return !scan(sql, dialect).literals.some(([a, b]) => a < offset && offset < b);
 }
 
@@ -77,7 +77,7 @@ export function statementAt(sql: string, ranges: StatementRange[], offset: numbe
  * One pass over the script. `literals` are the strings, quoted identifiers and comments, as open intervals
  * (a, b): a cursor strictly between them is inside. An unclosed one runs past the end of the script.
  */
-function scan(sql: string, dialect: DbType): { statements: StatementRange[]; literals: [number, number][] } {
+function scan(sql: string, dialect: SqlDbType): { statements: StatementRange[]; literals: [number, number][] } {
   const { statements, literals } = scanWithBatches(sql, dialect);
   return { statements, literals };
 }
@@ -85,7 +85,7 @@ function scan(sql: string, dialect: DbType): { statements: StatementRange[]; lit
 /** `scan`, plus each statement's `GO` batch number and the `GO n` counts (SQL Server; always batch 0 elsewhere). */
 function scanWithBatches(
   sql: string,
-  dialect: DbType,
+  dialect: SqlDbType,
 ): { statements: StatementRange[]; literals: [number, number][]; batches: number[]; repeats: Map<number, number> } {
   const statements: StatementRange[] = [];
   const literals: [number, number][] = [];

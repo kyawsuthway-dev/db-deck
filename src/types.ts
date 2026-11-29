@@ -3,7 +3,11 @@ import type { DesignChange } from './design/diff';
 import type { TableDesign } from './design/model';
 import type { PlanNode } from './tools/plan';
 
-export type DbType = 'sqlite' | 'postgres' | 'mysql' | 'sqlserver' | 'oracle';
+/** The databases DB Deck speaks SQL to: everything SQL-specific (dialects, DDL, table views, the editor) takes this. */
+export type SqlDbType = 'sqlite' | 'postgres' | 'mysql' | 'sqlserver' | 'oracle';
+
+/** Every database a connection can be. MongoDB and Redis aren't SQL: they get their own driver contracts (`DbKind.family`). */
+export type DbType = SqlDbType | 'mongodb' | 'redis';
 
 /** off: plain TCP. require: TLS with certificate checks. no-verify: TLS, accept self-signed certificates. */
 export type SslMode = 'off' | 'require' | 'no-verify';
@@ -356,9 +360,15 @@ export interface ServerProcess {
   own: boolean;
 }
 
-export interface Driver {
+/** What every database's driver does, whatever its family: `ConnectionManager` opens and closes these. */
+export interface DatabaseDriver {
   /** Opens the connection. Throws with a readable message when it can't. */
   connect(): Promise<void>;
+  close(): Promise<void>;
+}
+
+/** A SQL database's driver (`DbKind.family` 'sql'). */
+export interface Driver extends DatabaseDriver {
   listTables(): Promise<TableInfo[]>;
   listColumns(table: TableInfo): Promise<ColumnInfo[]>;
   /** Tables, views, functions, procedures and sequences of the user schemas (no system ones), for Find Object. Read-only. */

@@ -35,7 +35,7 @@ export class Explainer implements vscode.Disposable {
   async explain(analyze: boolean, uri?: unknown, offset?: unknown): Promise<void> {
     const picked = uri !== undefined ? this.queries.statementIn(uri, offset) : await this.queries.editorSql('cursor');
     if (!picked) return;
-    const config = this.manager.get(picked.connectionId);
+    const config = this.manager.getSql(picked.connectionId);
     if (!config) return;
     const statements = splitSql(picked.sql, config.type).filter((s) => s.trim().replace(/;$/, '').trim());
     if (statements.length !== 1) {
@@ -66,7 +66,7 @@ export class Explainer implements vscode.Disposable {
   }
 
   private async show(connectionId: string, sql: string, analyze: boolean): Promise<void> {
-    const config = this.manager.get(connectionId);
+    const config = this.manager.getSql(connectionId);
     if (!config) return;
     if (!this.panel) {
       this.panel = new ExplainPanel(this.extensionUri);

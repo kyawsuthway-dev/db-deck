@@ -66,7 +66,7 @@ export class ImportForms implements vscode.Disposable {
   ) {}
 
   openForTable(connectionId: string, table: TableInfo): void {
-    if (!this.manager.get(connectionId) || table.kind !== 'table') return;
+    if (!this.manager.getSql(connectionId) || table.kind !== 'table') return;
     const key = `table:${connectionId}:${table.schema ?? ''}.${table.name}`;
     this.forms.open(key, () => new ImportFormPanel(this.extensionUri, this.manager, { connectionId, table }));
   }
@@ -127,7 +127,7 @@ class ImportFormPanel extends FormPanel<ImportMessage> {
         return this.readFile();
       }
       case 'chooseConnection':
-        if (this.mode === 'file' && typeof msg.connectionId === 'string' && this.manager.get(msg.connectionId)) {
+        if (this.mode === 'file' && typeof msg.connectionId === 'string' && this.manager.getSql(msg.connectionId)) {
           this.connectionId = msg.connectionId;
           this.table = undefined;
           return this.loadTables();
@@ -160,14 +160,14 @@ class ImportFormPanel extends FormPanel<ImportMessage> {
   }
 
   private connectionList(): ScriptConnection[] {
-    return this.manager.list().map((c) => {
+    return this.manager.listSql().map((c) => {
       const kind = DB_KINDS.find((k) => k.type === c.type);
       return { id: c.id, name: c.name, detail: `${typeLabel(c.type)}${c.readOnly ? ' · read-only' : ''}`, logo: kind && this.logo(kind.logo), readOnly: !!c.readOnly };
     });
   }
 
   private async init(): Promise<void> {
-    const config = this.connectionId ? this.manager.get(this.connectionId) : undefined;
+    const config = this.connectionId ? this.manager.getSql(this.connectionId) : undefined;
     const kind = config && DB_KINDS.find((k) => k.type === config.type);
     this.post({
       type: 'init',
@@ -251,7 +251,7 @@ class ImportFormPanel extends FormPanel<ImportMessage> {
   }
 
   private async import(rawMapping: unknown, rawDelete: unknown): Promise<void> {
-    const config = this.connectionId ? this.manager.get(this.connectionId) : undefined;
+    const config = this.connectionId ? this.manager.getSql(this.connectionId) : undefined;
     const table = this.table;
     const s = this.summary;
     const file = this.file;

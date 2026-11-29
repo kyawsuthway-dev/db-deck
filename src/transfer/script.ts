@@ -2,7 +2,7 @@
 // manages its own transactions or changes the schema. No `vscode`, no I/O, so it can be tested in plain Node.
 import { execAsBlock, splitBatches, splitSqlRanges, sqlPlusCommand, stripLeadingComments } from '../query/splitSql';
 import { codeOnly } from '../tools/plan';
-import type { DbType } from '../types';
+import type { SqlDbType } from '../types';
 
 /** A statement, or for SQL Server a `GO` batch (several statements sent as one request). */
 export interface ScriptStatement {
@@ -36,7 +36,7 @@ const ORACLE_TRANSACTION = /\b(COMMIT|ROLLBACK|SAVEPOINT|SET\s+TRANSACTION)\b/i;
 const ORACLE_SCHEMA_CHANGE = /^(CREATE|ALTER|DROP|RENAME|TRUNCATE|COMMENT|GRANT|REVOKE|PURGE|FLASHBACK|ANALYZE|AUDIT|NOAUDIT)\b/i;
 
 
-export function analyzeScript(text: string, dialect: DbType): ScriptAnalysis {
+export function analyzeScript(text: string, dialect: SqlDbType): ScriptAnalysis {
   const lineStarts = [0];
   for (let i = 0; i < text.length; i++) if (text[i] === '\n') lineStarts.push(i + 1);
   const lineOf = (offset: number) => {

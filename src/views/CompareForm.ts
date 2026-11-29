@@ -4,7 +4,7 @@ import { buildSync, compareSchemas, defaultTicks, type Renames, type Side, type 
 import { checkDesign, type TableDesign } from '../design/model';
 import { changeNotes, type DesignNote } from '../design/notes';
 import { errorMessage, ScriptError } from '../drivers/common';
-import { createDriver, DB_KINDS, TABLE_FEATURES, TRANSACTIONAL_DDL, typeLabel } from '../drivers';
+import { createSqlDriver, DB_KINDS, TABLE_FEATURES, TRANSACTIONAL_DDL, typeLabel, type SqlConnectionConfig } from '../drivers';
 import type { QueryController } from '../query/runQuery';
 import type { ConnectionConfig, Driver } from '../types';
 import { FormPanel, FormTabs } from './FormPanel';
@@ -59,7 +59,7 @@ export class CompareForms implements vscode.Disposable {
 
   /** `schema` as in `TableInfo.schema` (undefined: the connection's default). */
   open(connectionId: string, schema?: string): void {
-    if (!this.manager.get(connectionId)) return;
+    if (!this.manager.getSql(connectionId)) return;
     this.forms.open(connectionId, () => new ComparePanel(this.extensionUri, this.manager, this.queries, this.onSchemaChanged, connectionId, schema));
   }
 
@@ -143,16 +143,16 @@ class ComparePanel extends FormPanel<CompareMessage> {
   /** A side from the form, checked: a known connection and a schema from the list sent for it. */
   private pickOf(value: unknown): CompareSidePick | undefined {
     const v = value as Partial<CompareSidePick> | undefined;
-    if (typeof v?.connectionId !== 'string' || typeof v.schema !== 'string' || !this.manager.get(v.connectionId)) return undefined;
+    if (typeof v?.connectionId !== 'string' || typeof v.schema !== 'string' || !this.manager.getSql(v.connectionId)) return undefined;
     const list = this.schemaLists.get(v.connectionId);
     if (!list || !(list.includes(v.schema) || (v.schema === '' && !list.length))) return undefined;
     return { connectionId: v.connectionId, schema: v.schema };
   }
 
   private async init(): Promise<void> {
-    const config = this.manager.get(this.connectionId);
+    const config = this.manager.getSql(this.connectionId);
     if (!config) return this.dispose();
-    const connections = this.manager.list().map((c) => {
+    const connections = this.manager.listSql().map((c) => {
       const kind = DB_KINDS.find((k) => k.type === c.type);
       return { id: c.id, name: c.name, type: c.type, detail: typeLabel(c.type), logo: kind && this.logo(kind.logo), readOnly: !!c.readOnly };
     });
@@ -164,7 +164,7 @@ class ComparePanel extends FormPanel<CompareMessage> {
       this.post({ type: 'status', state: 'error', text: `Couldn’t connect to ${config.name}: ${errorMessage(err)}` });
     }
     // The other side starts as another connection of the same type, or this one (another schema there).
-    const other = this.manager.list().find((c) => c.id !== config.id && c.type === config.type);
+    const other = this.manager.listSql().find((c) => c.id !== config.id && c.type === config.type);
     this.post({
       type: 'init',
       title: 'Compare Structure',
@@ -177,7 +177,7 @@ class ComparePanel extends FormPanel<CompareMessage> {
   }
 
   private async sendSchemas(side: CompareSideName, connectionId: string, selected?: string): Promise<void> {
-    const config = this.manager.get(connectionId);
+    const config = this.manager.getSql(connectionId);
     if (!config) return;
     try {
       const driver = await this.manager.getDriver(connectionId);
@@ -215,8 +215,8 @@ class ComparePanel extends FormPanel<CompareMessage> {
 
   private async compare(source: CompareSidePick, target: CompareSidePick): Promise<void> {
     if (this.running) return;
-    const sc = this.manager.get(source.connectionId);
-    const tc = this.manager.get(target.connectionId);
+    const sc = this.manager.getSql(source.connectionId);
+    const tc = this.manager.getSql(target.connectionId);
     if (!sc || !tc) return;
     if (sc.type !== tc.type) {
       this.post({ type: 'status', state: 'error', text: `Both sides must be the same kind of database (${typeLabel(sc.type)} and ${typeLabel(tc.type)} aren’t).` });
@@ -254,7 +254,7 @@ class ComparePanel extends FormPanel<CompareMessage> {
   /** Differences and SQL for the current ticks and renames (pure, no queries except NULL counts). */
   private refresh(resetTicks = false): void {
     const c = this.compared;
-    const config = c && this.manager.get(c.target.connectionId);
+    const config = c && this.manager.getSql(c.target.connectionId);
     if (!c || !config) return;
     const reorder = TABLE_FEATURES[config.type].reorder !== 'none';
     // Renames only from a column just the source has to one just the target has, each used once.
@@ -283,8 +283,8 @@ class ComparePanel extends FormPanel<CompareMessage> {
   private readonly seenItems = new Map<string, string[]>();
 
   /** The target's SQL builders: pure, so an unconnected driver builds them (as Design Table's preview does). */
-  private builderFor(config: ConnectionConfig) {
-    const sql = createDriver(config, undefined);
+  private builderFor(config: SqlConnectionConfig) {
+    const sql = createSqlDriver(config, undefined);
     return {
       createTableSql: (d: TableDesign) => sql.createTableSql(d),
       alterTableSql: (b: TableDesign, a: TableDesign, ch: Parameters<Driver['alterTableSql']>[2]) => sql.alterTableSql(b, a, ch),
@@ -297,7 +297,7 @@ class ComparePanel extends FormPanel<CompareMessage> {
     };
   }
 
-  private notes(config: ConnectionConfig, plan: SyncPlan): DesignNote[] {
+  private notes(config: SqlConnectionConfig, plan: SyncPlan): DesignNote[] {
     const notes: DesignNote[] = [];
     if (config.readOnly) notes.push({ tone: 'error', text: `"${config.name}" is read-only: DB Deck won’t change it. Open in Editor still works.` });
     for (const name of plan.dropped) notes.push({ tone: 'warning', text: `Dropping table ${name} deletes all its rows.` });
@@ -330,7 +330,7 @@ class ComparePanel extends FormPanel<CompareMessage> {
     return notes.filter((n, i) => notes.findIndex((m) => m.text === n.text) === i);
   }
 
-  private async countNulls(config: ConnectionConfig, table: string, column: string): Promise<void> {
+  private async countNulls(config: SqlConnectionConfig, table: string, column: string): Promise<void> {
     const key = `${table}\u0000${column}`;
     if (this.nulls.has(key) || !this.compared) return;
     this.nulls.set(key, 0);
@@ -350,7 +350,7 @@ class ComparePanel extends FormPanel<CompareMessage> {
     const c = this.compared;
     const plan = this.plan;
     if (this.running || !c || !plan?.statements.length) return;
-    const config = this.manager.get(c.target.connectionId);
+    const config = this.manager.getSql(c.target.connectionId);
     if (!config) return;
     if (config.readOnly) {
       this.post({ type: 'status', state: 'error', text: `"${config.name}" is read-only, so DB Deck won’t change it.` });

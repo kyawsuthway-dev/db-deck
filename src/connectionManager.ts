@@ -1,9 +1,9 @@
 import * as vscode from 'vscode';
-import { createDriver, USES_NETWORK } from './drivers';
+import { createDriver, isSqlConnection, typeLabel, USES_NETWORK, type SqlConnectionConfig } from './drivers';
 import { errorMessage } from './drivers/common';
 import type { EnvConnections } from './env/envConnections';
 import { SshTunnel } from './ssh/sshTunnel';
-import type { ConnectionConfig, ConnectionScope, Driver, StreamOpener } from './types';
+import type { ConnectionConfig, ConnectionScope, DatabaseDriver, Driver, StreamOpener } from './types';
 
 const CONNECTIONS_KEY = 'dbDeck.connections';
 /** Connections saved for this workspace only: private VS Code storage, never a file in the project. */
@@ -26,7 +26,7 @@ export interface ConnectionSecrets {
  * Drivers are opened on first use and kept until disconnect.
  */
 export class ConnectionManager implements vscode.Disposable {
-  private readonly drivers = new Map<string, Promise<Driver>>();
+  private readonly drivers = new Map<string, Promise<DatabaseDriver>>();
   /** SSH sessions of open connections; closed on disconnect. */
   private readonly tunnels = new Map<string, SshTunnel>();
   /** Host-key questions being asked, so two connections to the same new host ask once. */
@@ -71,6 +71,17 @@ export class ConnectionManager implements vscode.Disposable {
 
   get(id: string): ConnectionConfig | undefined {
     return this.list().find((c) => c.id === id);
+  }
+
+  /** The SQL connections, for everything that runs SQL (pickers, Find Object…, Compare, Run SQL File, Import CSV). */
+  listSql(): SqlConnectionConfig[] {
+    return this.list().filter(isSqlConnection);
+  }
+
+  /** A SQL connection's config; undefined for a MongoDB or Redis one (or a removed one). */
+  getSql(id: string): SqlConnectionConfig | undefined {
+    const config = this.get(id);
+    return config && isSqlConnection(config) ? config : undefined;
   }
 
   isConnected(id: string): boolean {
@@ -166,8 +177,19 @@ export class ConnectionManager implements vscode.Disposable {
     this.changed.fire();
   }
 
-  /** Returns a connected driver, connecting first if needed. Concurrent callers share one attempt. */
-  getDriver(id: string): Promise<Driver> {
+  /**
+   * A connected SQL driver, connecting first if needed: what every SQL feature uses. A MongoDB or Redis connection
+   * is refused here, so SQL features can't reach one (their families get their own accessors).
+   */
+  async getDriver(id: string): Promise<Driver> {
+    const config = this.get(id);
+    if (config && !isSqlConnection(config)) throw new Error(`This isn’t available for ${typeLabel(config.type)} connections.`);
+    // A SQL connection's driver is a SQL Driver (createDriver → createSqlDriver).
+    return (await this.openDriver(id)) as Driver;
+  }
+
+  /** A connected driver of any family, connecting first if needed. Concurrent callers share one attempt. */
+  openDriver(id: string): Promise<DatabaseDriver> {
     let pending = this.drivers.get(id);
     if (!pending) {
       const attempt = this.open(id);
@@ -209,7 +231,8 @@ export class ConnectionManager implements vscode.Disposable {
     const driver = createDriver(config, secrets.password, tunnel && opener(tunnel), entraToken(config));
     try {
       await driver.connect();
-      await driver.listTables();
+      // A SQL connection also proves it can read the catalog.
+      if (isSqlConnection(config)) await (driver as Driver).listTables();
     } finally {
       await driver.close().catch(() => undefined);
       tunnel?.close();
@@ -222,7 +245,7 @@ export class ConnectionManager implements vscode.Disposable {
     this.changed.dispose();
   }
 
-  private async open(id: string): Promise<Driver> {
+  private async open(id: string): Promise<DatabaseDriver> {
     const config = this.get(id);
     if (!config) throw new Error('This connection no longer exists.');
     const { password, sshSecret } = await this.storedSecrets(id);

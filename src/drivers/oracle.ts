@@ -1,6 +1,6 @@
-import type * as net from 'net';
 import type oracledbType from 'oracledb';
 import { execAsBlock, splitSql, sqlPlusCommand } from '../query/splitSql';
+import { localForward, type LocalForward } from '../ssh/localForward';
 import { parseOraclePlan, readingStatement } from '../tools/plan';
 import type {
   Cell,
@@ -103,7 +103,7 @@ export class OracleDriver implements Driver {
   /** Oracle-maintained users (ALL_USERS.ORACLE_MAINTAINED), known after connecting: the system schemas. */
   private maintained = new Set<string>();
   /** Through an SSH tunnel: a 127.0.0.1 listener whose sockets go to the database through the tunnel. */
-  private forward?: Promise<{ server: net.Server; port: number }>;
+  private forward?: Promise<LocalForward>;
   /** DB Deck's user call in flight (editor run, table page), the only one Cancel may reach. */
   private active?: UserCall;
 
@@ -425,7 +425,7 @@ export class OracleDriver implements Driver {
     await conn?.close().catch(() => {});
     const forward = this.forward;
     this.forward = undefined;
-    if (forward) (await forward.catch(() => undefined))?.server.close();
+    if (forward) (await forward.catch(() => undefined))?.close();
   }
 
   /**
@@ -1335,32 +1335,11 @@ END;`;
   }
 
   /**
-   * node-oracledb opens its own sockets and has no way to take a stream, so an Oracle connection through SSH listens
-   * on 127.0.0.1 (a random port, this process only) and sends each socket through the tunnel. Closed with the driver.
+   * node-oracledb opens its own sockets and has no way to take a stream, so an Oracle connection through SSH goes
+   * through a 127.0.0.1 port (`localForward`). Closed with the driver.
    */
   private forwardPort(): Promise<number> {
-    const opener = this.opener!;
-    const host = this.config.host ?? 'localhost';
-    const port = this.config.port ?? 1521;
-    this.forward ??= new Promise((resolve, reject) => {
-      const netModule = require('net') as typeof net;
-      const server = netModule.createServer((socket) => {
-        opener(host, port).then(
-          (stream) => {
-            socket.pipe(stream).pipe(socket);
-            const end = () => {
-              socket.destroy();
-              stream.destroy();
-            };
-            socket.on('close', end).on('error', end);
-            stream.on('close', end).on('error', end);
-          },
-          () => socket.destroy(),
-        );
-      });
-      server.on('error', reject);
-      server.listen(0, '127.0.0.1', () => resolve({ server, port: (server.address() as net.AddressInfo).port }));
-    });
+    this.forward ??= localForward(this.opener!, this.config.host ?? 'localhost', this.config.port ?? 1521);
     return this.forward.then((f) => f.port);
   }
 }

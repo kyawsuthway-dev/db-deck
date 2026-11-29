@@ -1,17 +1,58 @@
-import type { ConnectionConfig, DbType, Driver, OraclePrivilege, SignIn, SslMode, StreamOpener } from '../types';
+import type { ConnectionConfig, DatabaseDriver, DbType, Driver, OraclePrivilege, SignIn, SqlDbType, SslMode, StreamOpener } from '../types';
 import { MysqlDriver } from './mysql';
 import { OracleDriver } from './oracle';
 import { PostgresDriver } from './postgres';
 import { SqliteDriver } from './sqlite';
 import { SqlServerDriver } from './sqlserver';
 
-/** To add a database: write a Driver in this folder, add its DbType, and add it here, to DB_KINDS, SQL_DIALECTS, DATABASE_SCOPE and USES_NETWORK. */
 /**
- * `opener` is set when the connection goes through an SSH tunnel (server databases only); `accessToken` gives a
- * Microsoft Entra ID token for SQL Server's VS Code account sign-in.
+ * To add a SQL database: write a Driver in this folder, add its type to SqlDbType, and add it to createSqlDriver,
+ * DB_KINDS, DB_FAMILY and the tables below (architecture.md, "Adding a database"). MongoDB and Redis aren't SQL:
+ * they have their own families and contracts.
+ */
+
+/** A database's family: which driver contract it has, and so which of DB Deck's features apply to it. */
+export type DbFamily = 'sql' | 'document' | 'keyvalue';
+
+export const DB_FAMILY: Record<DbType, DbFamily> = {
+  sqlite: 'sql',
+  postgres: 'sql',
+  mysql: 'sql',
+  sqlserver: 'sql',
+  oracle: 'sql',
+  mongodb: 'document',
+  redis: 'keyvalue',
+};
+
+export function isSqlType(type: DbType): type is SqlDbType {
+  return DB_FAMILY[type] === 'sql';
+}
+
+/** A connection to a SQL database: what SQL features (and `createSqlDriver`) take. */
+export type SqlConnectionConfig = ConnectionConfig & { type: SqlDbType };
+
+export function isSqlConnection(config: ConnectionConfig): config is SqlConnectionConfig {
+  return isSqlType(config.type);
+}
+
+/**
+ * Any database's driver, for ConnectionManager. `opener` is set when the connection goes through an SSH tunnel
+ * (server databases only); `accessToken` gives a Microsoft Entra ID token for SQL Server's VS Code account sign-in.
  */
 export function createDriver(
   config: ConnectionConfig,
+  password: string | undefined,
+  opener?: StreamOpener,
+  accessToken?: () => Promise<string>,
+): DatabaseDriver {
+  if (isSqlConnection(config)) return createSqlDriver(config, password, opener, accessToken);
+  // MongoDB and Redis are still hidden kinds (Extension Development Host only) until their drivers exist.
+  throw new Error(`${typeLabel(config.type)} connections can’t be opened yet.`);
+}
+
+/** A SQL database's driver. Unconnected, it also builds SQL (the Table Designer's and Compare Structure's previews). */
+export function createSqlDriver(
+  config: SqlConnectionConfig,
   password: string | undefined,
   opener?: StreamOpener,
   accessToken?: () => Promise<string>,
@@ -220,6 +261,25 @@ export const DB_KINDS: DbKind[] = [
       },
     },
   },
+  // Not SQL (DB_FAMILY): their drivers come in their own phases; until then they're hidden and can't be opened.
+  {
+    label: 'MongoDB',
+    type: 'mongodb',
+    defaultPort: 27017,
+    logo: 'mongodb',
+    urlExample: 'mongodb://user@host:27017/database',
+    sshLocalPort: true,
+    hidden: true,
+  },
+  {
+    label: 'Redis',
+    type: 'redis',
+    defaultPort: 6379,
+    logo: 'redis',
+    urlExample: 'redis://user@host:6379/0',
+    sshLocalPort: true,
+    hidden: true,
+  },
 ];
 
 let showHidden = false;
@@ -251,7 +311,7 @@ export interface SqlDialect {
 
 export type RowLimit = 'limit' | 'top' | 'fetch';
 
-export const SQL_DIALECTS: Record<DbType, SqlDialect> = {
+export const SQL_DIALECTS: Record<SqlDbType, SqlDialect> = {
   postgres: {
     format: 'postgresql',
     keywords: ['ILIKE', 'RETURNING', 'ON CONFLICT', 'DO NOTHING', 'DO UPDATE', 'IS DISTINCT FROM', 'FETCH FIRST', 'SERIAL', 'JSONB'],
@@ -291,6 +351,10 @@ export const DATABASE_SCOPE: Record<DbType, 'none' | 'required' | 'optional'> = 
   sqlserver: 'optional',
   // The service name (or SID) the connection goes to.
   oracle: 'required',
+  // Optional: the database Mongo signs in and opens first (the rest are listed too).
+  mongodb: 'optional',
+  // Redis numbers its databases (0–15 by default); the connection opens one.
+  redis: 'none',
 };
 
 /**
@@ -298,7 +362,7 @@ export const DATABASE_SCOPE: Record<DbType, 'none' | 'required' | 'optional'> = 
  * `schemas` the schema list (MySQL: each database is a schema), `database` the connection's database, then a
  * Schemas folder with the schema list (PostgreSQL).
  */
-export const TREE_LAYOUT: Record<DbType, 'objects' | 'schemas' | 'database'> = {
+export const TREE_LAYOUT: Record<SqlDbType, 'objects' | 'schemas' | 'database'> = {
   sqlite: 'objects',
   postgres: 'database',
   mysql: 'schemas',
@@ -313,6 +377,8 @@ export const USES_NETWORK: Record<DbType, boolean> = {
   mysql: true,
   sqlserver: true,
   oracle: true,
+  mongodb: true,
+  redis: true,
 };
 
 /**
@@ -320,7 +386,7 @@ export const USES_NETWORK: Record<DbType, boolean> = {
  * at each of them, including the statements before it, so Run SQL File warns that a failing script there
  * keeps everything up to its last schema change.
  */
-export const TRANSACTIONAL_DDL: Record<DbType, boolean> = {
+export const TRANSACTIONAL_DDL: Record<SqlDbType, boolean> = {
   sqlite: true,
   postgres: true,
   mysql: false,
@@ -358,7 +424,7 @@ export interface TableFeatures {
   uniqueNullsDistinct: boolean;
 }
 
-export const TABLE_FEATURES: Record<DbType, TableFeatures> = {
+export const TABLE_FEATURES: Record<SqlDbType, TableFeatures> = {
   postgres: {
     types: ['integer', 'bigint', 'smallint', 'numeric(10,2)', 'real', 'double precision', 'text', 'varchar(255)', 'char(1)', 'boolean', 'date', 'time', 'timestamp', 'timestamptz', 'interval', 'uuid', 'json', 'jsonb', 'bytea', 'inet', 'integer[]', 'text[]'],
     comments: true,
@@ -423,7 +489,7 @@ export const TABLE_FEATURES: Record<DbType, TableFeatures> = {
  * Which Server panel and Explain features a database has. `cancelQuery`: another session's running statement can be
  * cancelled while the session stays open (SQL Server can only end the session, with KILL).
  */
-export const SERVER_TOOLS: Record<DbType, { processes: boolean; explainAnalyze: boolean; cancelQuery: boolean }> = {
+export const SERVER_TOOLS: Record<SqlDbType, { processes: boolean; explainAnalyze: boolean; cancelQuery: boolean }> = {
   postgres: { processes: true, explainAnalyze: true, cancelQuery: true },
   // MariaDB has neither EXPLAIN ANALYZE nor FORMAT=TREE; the driver detects it and says so.
   mysql: { processes: true, explainAnalyze: true, cancelQuery: true },

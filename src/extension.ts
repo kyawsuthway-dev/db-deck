@@ -211,7 +211,7 @@ export function activate(context: vscode.ExtensionContext) {
       const connectionId =
         node?.connectionId ??
         (await vscode.window.showQuickPick(
-          manager.list().map((c) => ({ label: c.name, id: c.id })),
+          manager.listSql().map((c) => ({ label: c.name, id: c.id })),
           { placeHolder: 'Connection whose saved query to open' },
         ))?.id;
       if (connectionId) await saved.pickAndOpen(connectionId);

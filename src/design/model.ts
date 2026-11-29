@@ -1,6 +1,6 @@
 // What the Table Designer edits, and the checks before any SQL is built. No `vscode`, no I/O.
 import { splitSql } from '../query/splitSql';
-import type { DbType } from '../types';
+import type { SqlDbType } from '../types';
 import type { TableFeatures } from '../drivers';
 
 export interface ColumnDesign {
@@ -75,12 +75,12 @@ export type DesignErrors = Record<string, string>;
 const MAX_NAME = 63; // PostgreSQL's limit, and within MySQL's 64
 
 /** True when `text` is one SQL fragment: no `;` outside quotes and comments, so it can't add a statement. */
-export function singleFragment(text: string, dialect: DbType): boolean {
+export function singleFragment(text: string, dialect: SqlDbType): boolean {
   const parts = splitSql(text, dialect);
   return parts.length <= 1 && !/;\s*$/.test(parts[0] ?? '');
 }
 
-export function checkDesign(d: TableDesign, features: TableFeatures, dialect: DbType): DesignErrors {
+export function checkDesign(d: TableDesign, features: TableFeatures, dialect: SqlDbType): DesignErrors {
   const errors: DesignErrors = {};
   const name = (path: string, value: string, what: string) => {
     if (!value.trim()) errors[path] = `${what} is required.`;
