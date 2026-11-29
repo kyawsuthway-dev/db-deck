@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0 — 2026-11-29
+
 ### Added
 
 - **Oracle** (Oracle Database 12.1 or newer): browsing, the schema tree, the SQL editor, table views, editing, export, table design, dump, Run SQL File, Import CSV, Compare Structure, Generate Mock Data, ER diagram, Explain (estimated plan) and the Server panel. Nothing to install: no Oracle Client is needed.
