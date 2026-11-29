@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import type { ConnectionManager } from '../connectionManager';
 import { CANCELLED, errorMessage } from '../drivers/common';
-import { DB_FAMILY, EDITOR_LANGUAGE, editorSelection, editorStatementAt, isSqlType, typeLabel, type DbFamily } from '../drivers';
+import { dangerousStatements, DB_FAMILY, EDITOR_LANGUAGE, editorSelection, editorStatementAt, isSqlType, typeLabel, type DbFamily } from '../drivers';
 import { isBinaryType } from '../export/formats';
 import type { ColumnInfo, ConnectionConfig, Driver, FilterHints, RunOptions, SortKey, StatementResult, TableInfo } from '../types';
 import type { ResultsPanel, ResultsRequest, TableViewState } from '../views/ResultsPanel';
@@ -282,9 +282,39 @@ export class QueryController implements vscode.Disposable {
   }
 
   private async runSql(connectionId: string, sql: string): Promise<void> {
-    const name = this.manager.get(connectionId)?.name ?? 'Query';
+    const config = this.manager.get(connectionId);
+    const name = config?.name ?? 'Query';
+    // Redis's dangerous commands (FLUSHDB, SHUTDOWN, KEYS …) ask first, naming what they do; nothing is sent before.
+    const warnings = config ? dangerousStatements(config.type, sql) : [];
+    if (warnings.length) {
+      const run = warnings.length === 1 ? 'Run This Command' : `Run These ${warnings.length} Commands`;
+      const choice = await vscode.window.showWarningMessage(
+        warnings.length === 1 ? 'Run a command that needs care?' : `Run ${warnings.length} commands that need care?`,
+        { modal: true, detail: `${warnings.join('\n')}\n\nNothing has been sent yet.` },
+        run,
+      );
+      if (choice !== run) return;
+    }
     if (!(await this.confirmDiscard())) return;
     await this.execute(connectionId, sql, `Query · ${name}`, vscode.ViewColumn.Beside);
+  }
+
+  /**
+   * Shows a read-only result that isn't an editor run (a Redis key's value): it replaces a table or collection view,
+   * runs in turn on its connection (Cancel works), and isn't recorded in history.
+   */
+  async showReadResult(connectionId: string, title: string, text: string, work: (options: RunOptions) => Promise<StatementResult[]>): Promise<void> {
+    if (!(await this.confirmDiscard())) return;
+    this.tableView = undefined;
+    this.collections.close();
+    const token = this.panel.showLoading(title, text, vscode.ViewColumn.Active);
+    let results: StatementResult[];
+    try {
+      results = (await this.inTurn({ token, connectionId, label: title, sql: text }, work, (waiting) => this.panel.updateLoading(token, title, text, waiting))) ?? [cancelledBeforeStart(text)];
+    } catch (err) {
+      results = [{ sql: text, columns: [], rows: [], durationMs: 0, error: errorMessage(err) }];
+    }
+    this.panel.showResults(token, title, results);
   }
 
   /** Opens a table view at its first page, ordered by primary key when there is one. */

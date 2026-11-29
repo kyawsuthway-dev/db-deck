@@ -43,6 +43,11 @@ const SCHEMES: Record<string, string> = {
   // Oracle Easy Connect with a protocol: tcps://host:2484/service.
   tcp: 'Oracle',
   tcps: 'Oracle',
+  // redis://user:password@host:6379/0; rediss:// is the same with TLS.
+  redis: 'Redis',
+  rediss: 'Redis',
+  valkey: 'Redis',
+  valkeys: 'Redis',
 };
 
 /**
@@ -64,7 +69,7 @@ export function parseConnectionString(text: string): ParsedConnectionString | st
   }
   const scheme = /^([a-z]+):\/\//i.exec(t)?.[1]?.toLowerCase();
   const kind = scheme ? SCHEMES[scheme] : undefined;
-  if (!kind) return 'Use a postgres://, mysql://, mariadb://, sqlserver://, oracle://, mongodb:// or SQLite (file:) URL, a SQL Server connection string (Server=…;Database=…), or Oracle’s host:1521/service.';
+  if (!kind) return 'Use a postgres://, mysql://, mariadb://, sqlserver://, oracle://, mongodb://, redis:// or SQLite (file:) URL, a SQL Server connection string (Server=…;Database=…), or Oracle’s host:1521/service.';
   let url: URL;
   try {
     url = new URL(t);
@@ -96,6 +101,12 @@ export function parseConnectionString(text: string): ParsedConnectionString | st
   if (kind === 'SQL Server' && result.host?.endsWith('.database.windows.net')) result.kind = 'Azure SQL';
   if (scheme === 'tcps') result.ssl = 'require';
   else if (scheme === 'tcp') result.ssl = 'off';
+  if (kind === 'Redis') {
+    result.ssl = scheme === 'rediss' || scheme === 'valkeys' ? 'require' : 'off';
+    // The path is the database index (`/0`); anything else isn't one.
+    if (result.database !== undefined && !/^\d+$/.test(result.database)) delete result.database;
+    if (params.get('db') && /^\d+$/.test(params.get('db')!)) result.database = params.get('db')!;
+  }
   return result;
 }
 

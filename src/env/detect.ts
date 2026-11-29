@@ -7,7 +7,10 @@ import { defaultServerName } from '../connectionForm/fields';
 import type { ConnectionConfig, SslMode } from '../types';
 
 /** Where in the .env a connection came from; part of its id, so keep the values stable. */
-export type EnvSource = 'DB_*' | 'DB_URL' | 'DATABASE_URL' | MongoUrlKey;
+export type EnvSource = 'DB_*' | 'DB_URL' | 'DATABASE_URL' | MongoUrlKey | 'REDIS_URL' | 'REDIS_*';
+
+/** Laravel settings that mean the app uses Redis (decision R3): only then are REDIS_HOST & co. a connection. */
+const LARAVEL_REDIS_USERS = ['CACHE_STORE', 'CACHE_DRIVER', 'SESSION_DRIVER', 'QUEUE_CONNECTION', 'BROADCAST_CONNECTION', 'BROADCAST_DRIVER'];
 
 /** Keys that hold a MongoDB connection string in Node, Python and PHP projects. */
 const MONGO_URL_KEYS = ['MONGODB_URI', 'MONGODB_URL', 'MONGO_URI', 'MONGO_URL'] as const;
@@ -114,6 +117,35 @@ export function detectConnections(env: Map<string, string>, opts: DetectOptions)
     if (used.has(key) || !value || !/^mongodb(\+srv)?:\/\//i.test(value)) continue;
     const fromUrl = fromConnectionString(value, key, opts);
     if (fromUrl) found.push(fromUrl);
+  }
+
+  // Redis: REDIS_URL (Laravel, Node, Rails), else Laravel's REDIS_* when the app uses Redis (Laravel's default .env
+  // lists REDIS_HOST even when nothing does).
+  const redisKind = opts.kinds.find((k) => k.type === 'redis');
+  const redisUrl = get('REDIS_URL');
+  if (redisKind && redisUrl && /^(redis|rediss|valkey|valkeys):\/\//i.test(redisUrl)) {
+    const fromUrl = fromConnectionString(redisUrl, 'REDIS_URL', opts);
+    if (fromUrl) found.push(fromUrl);
+  } else if (redisKind && get('REDIS_HOST') && LARAVEL_REDIS_USERS.some((k) => get(k)?.toLowerCase() === 'redis')) {
+    // Laravel's env() reads "null" as no value.
+    const value = (k: string) => (/^\(?null\)?$/i.test(get(k) ?? '') ? undefined : get(k));
+    const host = value('REDIS_HOST') ?? LARAVEL_HOST;
+    const user = value('REDIS_USERNAME') ?? '';
+    const database = value('REDIS_DB');
+    found.push({
+      source: 'REDIS_*',
+      keys: ['REDIS_HOST', 'REDIS_PORT', 'REDIS_USERNAME', 'REDIS_PASSWORD', 'REDIS_DB'].filter((k) => env.has(k)),
+      config: {
+        name: defaultServerName(user, host, database),
+        type: 'redis',
+        host,
+        port: portOf(value('REDIS_PORT')) ?? redisKind.defaultPort ?? 6379,
+        user,
+        ...(database && /^\d+$/.test(database) ? { database } : {}),
+        ssl: value('REDIS_SCHEME')?.toLowerCase() === 'tls' ? 'require' : 'off',
+      },
+      password: value('REDIS_PASSWORD'),
+    });
   }
 
   // The same database described twice (DB_* and DATABASE_URL) is shown once.

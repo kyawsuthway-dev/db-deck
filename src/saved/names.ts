@@ -16,25 +16,32 @@ export function nameProblem(name: string): string | undefined {
   return undefined;
 }
 
-/** A saved query's file extension: its editor's language (SQL, or MongoDB's mongosh-style JavaScript). */
-export type QueryExtension = 'sql' | 'js';
+/** A saved query's file extension: its editor's language (SQL, MongoDB's mongosh-style JavaScript, Redis commands). */
+export type QueryExtension = 'sql' | 'js' | 'redis';
+
+/** The file extension for an editor language, and the family whose queries use it. */
+export const QUERY_EXTENSIONS: Record<QueryExtension, { language: string; family: 'sql' | 'document' | 'keyvalue' }> = {
+  sql: { language: 'sql', family: 'sql' },
+  js: { language: 'javascript', family: 'document' },
+  redis: { language: 'redis', family: 'keyvalue' },
+};
 
 export const fileNameOf = (name: string, extension: QueryExtension = 'sql') => `${name}.${extension}`;
 
 /** The extension of a saved query file name, or undefined for other files. */
 export function extensionOf(fileName: string): QueryExtension | undefined {
-  const m = /\.(sql|js)$/i.exec(fileName);
+  const m = /\.(sql|js|redis)$/i.exec(fileName);
   return m && fileName.length > m[0].length ? (m[1].toLowerCase() as QueryExtension) : undefined;
 }
 
-/** The query name of a `.sql` or `.js` file name, or undefined for other files. */
+/** The query name of a `.sql`, `.js` or `.redis` file name, or undefined for other files. */
 export function queryNameOf(fileName: string): string | undefined {
   const extension = extensionOf(fileName);
   return extension && fileName.slice(0, -(extension.length + 1));
 }
 
 /**
- * The connection a saved query belongs to, from its path: `<root>/<connectionId>/<name>.sql` (or `.js`).
+ * The connection a saved query belongs to, from its path: `<root>/<connectionId>/<name>.sql` (or `.js`, `.redis`).
  * Paths are URI paths (forward slashes). Undefined for anything else.
  */
 export function connectionOfPath(rootPath: string, path: string): string | undefined {

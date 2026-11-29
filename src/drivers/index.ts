@@ -1,8 +1,10 @@
 import type { ConnectionConfig, DatabaseDriver, DbType, Driver, OraclePrivilege, SignIn, SqlDbType, SslMode, StreamOpener } from '../types';
+import { commandAt, dangerousCommand, parseCommandLine, splitCommandRanges } from '../keyvalue/commandLine';
 import { explainable, parseStatement, readingStatement, runText, shellStatementAt, splitShellRanges, type ShellStatement } from '../document/shellStatement';
 import { splitSql, splitSqlRanges, statementAt } from '../query/splitSql';
 import { readOnlyStatement } from '../tools/plan';
 import { MongoDriver } from './mongodb';
+import { RedisDriver } from './redis';
 import { MysqlDriver } from './mysql';
 import { OracleDriver } from './oracle';
 import { PostgresDriver } from './postgres';
@@ -37,7 +39,8 @@ export const EDITOR_LANGUAGE: Record<DbFamily, string | undefined> = {
   sql: 'sql',
   // mongosh-style text: JavaScript colors, parsed by DB Deck and never run as JavaScript (shellStatement.ts).
   document: 'javascript',
-  keyvalue: undefined,
+  // One command per line, quoted as redis-cli quotes (keyvalue/commandLine.ts); DB Deck contributes the language.
+  keyvalue: 'redis',
 };
 
 /** The editor's statement at `offset`, as it should run (Run Query, ▶ Run, Explain). */
@@ -51,7 +54,8 @@ export function editorStatementAt(type: DbType, text: string, offset: number): {
     // MongoDB statements carry the database of the `use` above them, so they run (and re-run from history) there.
     return r && { text: runText(text, r.start, r.end), start: r.start };
   }
-  return undefined;
+  const r = commandAt(text, offset);
+  return r && { text: r.text, start: r.start };
 }
 
 /** The selected text, as it should run. */
@@ -59,11 +63,29 @@ export function editorSelection(type: DbType, text: string, start: number, end: 
   return DB_FAMILY[type] === 'document' ? runText(text, start, end) : text.slice(start, end);
 }
 
+/**
+ * What a run would do that needs the user's yes first (decision R11: FLUSHDB, SHUTDOWN, …), one line per command;
+ * empty for SQL and MongoDB, whose writes the user typed and ran as usual (core.md rule 4).
+ */
+export function dangerousStatements(type: DbType, text: string): string[] {
+  if (DB_FAMILY[type] !== 'keyvalue') return [];
+  const found: string[] = [];
+  for (const r of splitCommandRanges(text)) {
+    try {
+      const why = dangerousCommand(parseCommandLine(r.text));
+      if (why) found.push(why);
+    } catch {
+      // A quoting error stops the run anyway (the driver parses every line first).
+    }
+  }
+  return found;
+}
+
 /** Where each statement of an editor's text starts (▶ Run CodeLens). */
 export function editorStatementStarts(type: DbType, text: string): number[] {
   if (isSqlType(type)) return splitSqlRanges(text, type).map((r) => r.codeStart);
   if (DB_FAMILY[type] === 'document') return splitShellRanges(text).map((r) => r.start);
-  return [];
+  return splitCommandRanges(text).map((r) => r.start);
 }
 
 /** A connection to a SQL database: what SQL features (and `createSqlDriver`) take. */
@@ -85,8 +107,7 @@ export function createDriver(
 ): DatabaseDriver {
   if (isSqlConnection(config)) return createSqlDriver(config, password, opener, accessToken);
   if (config.type === 'mongodb') return new MongoDriver(config, password, opener);
-  // Redis is still a hidden kind (Extension Development Host only) until its driver exists.
-  throw new Error(`${typeLabel(config.type)} connections can’t be opened yet.`);
+  return new RedisDriver(config, password, opener);
 }
 
 /** A SQL database's driver. Unconnected, it also builds SQL (the Table Designer's and Compare Structure's previews). */
@@ -161,6 +182,8 @@ export interface DbKind {
   userOptional?: boolean;
   /** MongoDB's connection fields: SRV, Auth database, and the Options field (shared/mongoOptions.ts). */
   mongoFields?: boolean;
+  /** The Database field is a number (Redis's database index). */
+  databaseIndex?: boolean;
   /**
    * Not offered yet (connection form, .env and compose detection) while it's being built; shown only in the
    * Extension Development Host (F5). Used for SQL Server and Azure SQL during phase 14a, Oracle during phase 14b.
@@ -331,9 +354,20 @@ export const DB_KINDS: DbKind[] = [
     type: 'redis',
     defaultPort: 6379,
     logo: 'redis',
-    urlExample: 'redis://user@host:6379/0',
+    // Laravel's REDIS_* only when the app uses Redis (decision R3; env/detect.ts); compose images incl. Valkey (R2).
+    docker: {
+      images: ['redis', 'valkey/valkey', 'redis/redis-stack-server', 'redis/redis-stack', 'bitnami/redis', 'bitnami/valkey', 'eqalpha/keydb'],
+      // The official images take a password only as a command-line flag; Bitnami's from these variables.
+      logins: [{ passwordVar: 'REDIS_PASSWORD' }, { passwordVar: 'VALKEY_PASSWORD' }],
+      databaseVars: [],
+    },
+    urlExample: 'redis://user@host:6379/0  or  rediss://… (TLS)',
     sshLocalPort: true,
     userOptional: true,
+    databaseLabel: 'Database index',
+    databaseIndex: true,
+    sslModes: ['off', 'require', 'no-verify'],
+    readOnlyNote: 'Redis has no read-only session, so DB Deck itself runs only commands that read on this connection. A guard against mistakes, not a security boundary: for a real guarantee, sign in as an ACL user limited to +@read.',
     hidden: true,
   },
 ];
@@ -410,7 +444,8 @@ export const DATABASE_SCOPE: Record<DbType, 'none' | 'required' | 'optional'> = 
   // Optional: the database Mongo signs in and opens first (the rest are listed too).
   mongodb: 'optional',
   // Redis numbers its databases (0–15 by default); the connection opens one.
-  redis: 'none',
+  // The database index (0 when empty).
+  redis: 'optional',
 };
 
 /**

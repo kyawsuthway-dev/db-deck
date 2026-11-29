@@ -40,7 +40,8 @@ export class QueryHistory implements vscode.Disposable {
 
   /** Opens the SQL in a new editor, linked to its connection if it still exists. Nothing runs. */
   async open(entry: HistoryEntry): Promise<void> {
-    const comment = entry.family === 'document' ? '//' : '--';
+    // Each editor language's line comment (Redis's editor takes // as well).
+    const comment = entry.family === 'document' || entry.family === 'keyvalue' ? '//' : '--';
     const note = entry.shortened ? `${comment} Shortened in DB Deck’s query history: only the start of this query was kept.\n` : '';
     await this.queries.openSql(entry.connectionId, note + entry.sql, entry.family);
   }

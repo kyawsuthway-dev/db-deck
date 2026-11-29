@@ -75,6 +75,7 @@ function kinds(): KindInfo[] {
     sshLocalPort: !!k.sshLocalPort,
     userOptional: !!k.userOptional,
     mongo: !!k.mongoFields,
+    databaseIndex: !!k.databaseIndex,
   }));
 }
 

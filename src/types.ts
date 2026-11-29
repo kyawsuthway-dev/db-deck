@@ -176,6 +176,54 @@ export interface DocumentDriver extends DatabaseDriver, ServerTools {
   findById(database: string, collection: string, id: unknown): Promise<Record<string, unknown> | undefined>;
 }
 
+/** A Redis database (an index, `db0` …) as the tree lists it. */
+export interface KeyDatabase {
+  index: number;
+  /** From INFO keyspace; undefined when it has none. */
+  keys?: number;
+  expires?: number;
+  /** The connection's own database (its Database index). */
+  own: boolean;
+}
+
+/** A key the tree lists: its exact name (bytes), how it's shown, its type and time to live. */
+export interface KeyEntry {
+  key: Uint8Array;
+  /** Text, or 0x… hex for a binary name. */
+  name: string;
+  /** TYPE (`string`, `hash`, …, `ReJSON-RL`); `none` when it vanished meanwhile. */
+  type: string;
+  /** PTTL: milliseconds, -1 without expiry, -2 gone. */
+  ttlMs: number;
+}
+
+/** A key's value as the Results grid shows it (first MAX_ROWS elements), with what the header says. */
+export interface KeyContent {
+  type: string;
+  ttlMs: number;
+  /** Elements (HLEN, LLEN, …) or bytes (STRLEN). */
+  length?: number;
+  /** MEMORY USAGE in bytes, when the login may ask. */
+  memory?: number;
+  columns: string[];
+  rows: Cell[][];
+  messages?: string[];
+  /** Fewer rows than `length` are shown. */
+  truncated: boolean;
+}
+
+/** A Redis server's driver (`DbKind.family` 'keyvalue'). Phase 4: reads, and the command editor (`query`). */
+export interface KeyValueDriver extends DatabaseDriver {
+  /** The connection's database index (its Database field, else 0). */
+  defaultDatabase(): number;
+  /** Databases with keys and the connection's own; `all`: every one (CONFIG GET databases, else 16). */
+  listDatabases(all: boolean): Promise<KeyDatabase[]>;
+  /** One SCAN step (`cursor` '0' starts; the returned '0' means done), with each key's type and TTL. */
+  scanKeys(database: number, pattern: string, cursor: string, count: number): Promise<{ cursor: string; keys: KeyEntry[] }>;
+  /** A key's value by its type, read only (decisions R5–R6). */
+  readKey(database: number, key: Uint8Array): Promise<KeyContent>;
+}
+
 /** A schema (PostgreSQL) or database (MySQL) as the Connections tree lists it. */
 export interface SchemaEntry {
   /** The real name. */

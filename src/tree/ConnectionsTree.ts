@@ -5,6 +5,7 @@ import { DATABASE_SCOPE, DB_FAMILY, isSqlConnection, TREE_LAYOUT, typeLabel } fr
 import { logoForType, logoUris } from '../logos';
 import { treeIcon } from '../treeIcons';
 import { documentChildren, documentDatabases, documentItem, type DocumentTreeNode } from './documentTree';
+import { keyChildren, keyDatabases, keyItem, KeyListings, type KeyTreeNode } from './keyTree';
 import type { ColumnInfo, ConnectionConfig, DbObject, ObjectKind, SchemaEntry, TableInfo } from '../types';
 
 /** Every node knows its parent, so `TreeView.reveal` (Find Object…) can walk up from it. */
@@ -168,7 +169,8 @@ export type TreeNode =
   | ObjectNode
   | ColumnNode
   | MessageNode
-  | DocumentTreeNode;
+  | DocumentTreeNode
+  | KeyTreeNode;
 
 export function tableLabel(table: { name: string; schema?: string }): string {
   return table.schema ? `${table.schema}.${table.name}` : table.name;
@@ -195,16 +197,31 @@ export class ConnectionsTree implements vscode.TreeDataProvider<TreeNode> {
    * gives it a new id, so it shows collapsed instead of immediately reconnecting.
    */
   private readonly generations = new Map<string, number>();
+  /** What the tree has read of each Redis database (keys so far, SCAN cursor, filter). */
+  readonly keys: KeyListings;
 
   constructor(
     private readonly manager: ConnectionManager,
     private readonly extensionUri: vscode.Uri,
   ) {
-    manager.onDidChange(() => this.refresh());
+    this.keys = new KeyListings(manager);
+    manager.onDidChange(() => {
+      // A disconnected Redis connection reads its keys afresh next time.
+      for (const c of manager.list()) if (!manager.isConnected(c.id)) this.keys.reset(c.id);
+      this.refresh();
+    });
   }
 
   refresh(node?: TreeNode): void {
     this.changed.fire(node);
+  }
+
+  /** Refresh: also forgets what was read under the node (Redis keys), so it's read again. */
+  reload(node?: TreeNode): void {
+    if (node?.kind === 'connection') this.keys.reset(node.config.id);
+    else if (node?.kind === 'redisDatabase') this.keys.reset(node.connectionId, node.database.index);
+    else if (!node) for (const c of this.manager.list()) this.keys.reset(c.id);
+    this.refresh(node);
   }
 
   collapseOnNextRefresh(connectionId: string): void {
@@ -336,6 +353,12 @@ export class ConnectionsTree implements vscode.TreeDataProvider<TreeNode> {
       case 'collection':
       case 'documentIndex':
         return documentItem(this.extensionUri, node);
+      case 'redisDatabase':
+      case 'keyFolder':
+      case 'redisKey':
+      case 'loadMoreKeys':
+      case 'allDatabases':
+        return keyItem(this.extensionUri, this.keys, node);
       case 'message': {
         const item = new vscode.TreeItem(node.message, C.None);
         item.tooltip = node.detail;
@@ -367,7 +390,7 @@ export class ConnectionsTree implements vscode.TreeDataProvider<TreeNode> {
         case 'connection': {
           const c = node.config;
           if (DB_FAMILY[c.type] === 'document') return await documentDatabases(this.manager, c.id, node);
-          // Redis gets its own tree in its phase; its driver doesn't exist yet.
+          if (DB_FAMILY[c.type] === 'keyvalue') return await keyDatabases(this.manager, this.keys, c.id, node);
           if (!isSqlConnection(c)) return [new MessageNode(`Browsing ${typeLabel(c.type)} isn’t available yet.`, '', `${node.treeId}/unavailable`, node)];
           // Connects here for every layout, so the green dot shows as soon as the connection is expanded.
           const driver = await this.manager.getDriver(c.id);
@@ -420,6 +443,9 @@ export class ConnectionsTree implements vscode.TreeDataProvider<TreeNode> {
         case 'collection':
         case 'documentIndex':
           return await documentChildren(this.manager, node);
+        case 'redisDatabase':
+        case 'keyFolder':
+          return await keyChildren(this.keys, node);
         default:
           return [];
       }

@@ -49,6 +49,11 @@ tasks:
         cmds:
             - docker compose --profile mongo up -d mongo
 
+    up:redis:
+        desc: Start the Redis test database too (opt-in)
+        cmds:
+            - docker compose --profile redis up -d redis
+
     down:
         desc: Stop all containers (database volumes are kept)
         cmds:
@@ -142,6 +147,12 @@ tasks:
         interactive: true
         cmds:
             - docker compose exec mongo mongosh -u root -p DbDeck-mongo-2026 --authenticationDatabase admin sample
+
+    redis-cli:
+        desc: Open redis-cli on the Redis test database as the default user (start it with task up:redis)
+        interactive: true
+        cmds:
+            - docker compose exec redis redis-cli -a DbDeck-redis-2026 --no-auth-warning
 
     db:reset:
         desc: Delete the test database volumes and reseed them from docker/seed/
