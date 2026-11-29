@@ -147,7 +147,9 @@ function render(msg: ResultsMessage): void {
     draftWhere = undefined;
     pendingFocus = undefined;
     root.className = '';
-    root.replaceChildren(el('div', 'status', 'Running…'), el('pre', 'sql', msg.sql));
+    const status = el('div', 'status run-status', msg.waiting ? 'Waiting for another DB Deck query on this connection to finish…' : 'Running…');
+    status.append(cancelButton());
+    root.replaceChildren(status, el('pre', 'sql', msg.sql));
     return;
   }
   current = msg;
@@ -816,11 +818,28 @@ function requestSort(sort: SortKey | undefined): void {
   vscode.postMessage({ type: 'sort', sort });
 }
 
-/** Until the next page arrives, controls are disabled and the grid is dimmed. The next render clears it. */
+/**
+ * Until the next page arrives, controls are disabled and the grid is dimmed, with a Cancel floating over it. The next
+ * render clears it.
+ */
 function setBusy(): void {
   root.classList.add('busy');
   root.querySelectorAll('button').forEach((b) => (b.disabled = true));
   root.querySelectorAll('input').forEach((i) => (i.readOnly = true));
+  const bar = el('div', 'busy-status', 'Running…');
+  bar.append(cancelButton());
+  root.append(bar);
+}
+
+/** Cancel for the run on screen; the extension decides what that is and cancels only it. */
+function cancelButton(): HTMLButtonElement {
+  const b = button('Cancel', false, () => {
+    b.disabled = true;
+    b.textContent = 'Cancelling…';
+    vscode.postMessage({ type: 'cancel' });
+  });
+  b.classList.add('cancel-run');
+  return b;
 }
 
 /** Original indexes of a result's hidden columns. Table views remember names (per table); query results, indexes. */

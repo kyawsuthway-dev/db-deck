@@ -77,6 +77,8 @@ declare module 'oracledb' {
       rollback(): Promise<void>;
       close(): Promise<void>;
       isHealthy(): boolean;
+      /** Stops the call in flight (ORA-01013); not queued behind it. On an idle connection the next call fails instead. */
+      break(): Promise<void>;
     }
 
     interface ConnectionAttributes {

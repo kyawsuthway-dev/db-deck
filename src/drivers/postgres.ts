@@ -22,6 +22,7 @@ import type {
   ImportRow,
   IndexInfo,
   RowChange,
+  RunOptions,
   SchemaDiagram,
   SchemaEntry,
   ScriptOptions,
@@ -56,6 +57,7 @@ import {
   standardLiteral,
   toDumpCell,
   type RawResult,
+  type RunControl,
   type WriteDialect,
   assembleDiagram,
   treeSchemas,
@@ -522,23 +524,51 @@ export class PostgresDriver implements Driver {
     }
   }
 
-  async query(sql: string): Promise<StatementResult[]> {
+  async query(sql: string, options?: RunOptions): Promise<StatementResult[]> {
     const client = await this.getClient();
-    return runEach(splitSql(sql, 'postgres'), (statement) => queryKeepingRows(client, statement));
+    return runEach(splitSql(sql, 'postgres'), (statement) => queryKeepingRows(client, statement), options && this.control(client, options));
   }
 
   previewSql(table: TableInfo, page: TablePage): string {
     return buildPageQuery(qualifiedName(table), '"', page);
   }
 
-  async selectPage(table: TableInfo, page: TablePage, where?: string): Promise<StatementResult> {
+  async selectPage(table: TableInfo, page: TablePage, where?: string, options?: RunOptions): Promise<StatementResult> {
     const sql = buildPageQuery(qualifiedName(table), '"', page, filterCondition(where, 'postgres'));
     const client = await this.getClient();
-    const [result] = await runEach([sql], async (statement) => {
-      const r = await client.query<unknown[]>({ text: statement, rowMode: 'array' });
-      return { columns: r.fields.map((f) => f.name), rows: r.rows };
-    });
+    const [result] = await runEach(
+      [sql],
+      async (statement) => {
+        const r = await client.query<unknown[]>({ text: statement, rowMode: 'array' });
+        return { columns: r.fields.map((f) => f.name), rows: r.rows };
+      },
+      options && this.control(client, options),
+    );
     return result;
+  }
+
+  /**
+   * Cancel through `pg_cancel_backend` on a short-lived second client with the same settings (SSL, tunnel, password),
+   * closed in `finally`: pg has no cancel of its own that uses them. It stops whatever the main client's backend is
+   * running, which is DB Deck's statement (QueryController runs one at a time per connection).
+   */
+  private control(client: Client, options: RunOptions): RunControl {
+    return {
+      ...options,
+      cancel: async () => {
+        const pid = (client as unknown as { processID?: number | null }).processID;
+        if (!Number.isSafeInteger(pid)) return;
+        const canceller = await this.newClient('DB Deck (cancel)');
+        try {
+          await canceller.connect();
+          await canceller.query('SELECT pg_cancel_backend($1)', [pid]);
+        } finally {
+          await canceller.end().catch(() => {});
+        }
+      },
+      // query_canceled
+      isCancelError: (err) => (err as { code?: unknown } | undefined)?.code === '57014',
+    };
   }
 
   async countRows(table: TableInfo, where?: string): Promise<string> {

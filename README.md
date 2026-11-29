@@ -46,6 +46,7 @@ A free, open-source database client for VS Code. Browse local and remote databas
 ### SQL editor
 
 - **New Query** opens a SQL editor tied to a connection (shown in the status bar; click it to change). **Ctrl+Enter** (**Cmd+Enter**) runs the selection or the statement at the cursor, **▶ Run** above a statement runs that one, and **Run All** (**Ctrl+Shift+Enter**) runs everything. Each statement gets its own result. On SQL Server each `GO` batch runs as one request (so `DECLARE` variables and temp tables work), `GO 5` runs it five times, and `PRINT` messages show with the results. On Oracle, PL/SQL blocks and `CREATE PROCEDURE` / `PACKAGE` run whole (also with a `/` line after them), and `DBMS_OUTPUT` lines and compilation errors show with the results.
+- **Cancel** a query that takes too long: click **Cancel** in the Results panel while it runs (also while a table page loads), or run **DB Deck: Cancel Running Query**. The database stops the statement, which shows *Cancelled.*, and nothing after it runs. Set `dbDeck.query.timeoutSeconds` to cancel statements that run longer automatically.
 - **Autocomplete** for tables, columns (also after an alias like `o.`) and keywords, once the connection is open. Typing never connects.
 - **Format SQL** (**Shift+Alt+F**) in the editor's database dialect; only spacing and line breaks change.
 - **Query History** view — every run from a SQL editor, per workspace and grouped by day, with connection, time, duration and ✓ / ✗. Open, **Run Again**, **Copy SQL**, search or clear.
@@ -103,6 +104,7 @@ All commands are in the Command Palette under **DB Deck**.
 | Setting | Default | |
 | --- | --- | --- |
 | `dbDeck.history.enabled` | `true` | Record queries run from SQL editors in the Query History view (per workspace, the 1,000 newest). Turning it off stops recording; **Clear Query History** removes what's there. |
+| `dbDeck.query.timeoutSeconds` | `0` | Cancel a statement that runs longer than this many seconds, in SQL editors and table views. `0` turns it off. |
 | `dbDeck.envFiles` | `[".env"]` | Files at the root of each workspace folder read for database connections, for example `[".env", ".env.local"]`. An empty list turns this off. |
 
 ## Privacy and security
@@ -135,6 +137,7 @@ All commands are in the Command Palette under **DB Deck**.
 
 ### SQL editor
 
+- **Cancel** stops the statement on the server: PostgreSQL and MySQL through a short second connection (`pg_cancel_backend`, `KILL QUERY`), SQL Server and Oracle on the same connection. DB Deck runs one query or table page at a time per connection, so a second one waits for the first ("Waiting for another DB Deck query…"). A statement shows *Cancelled.* only when the database stopped it; if it finished first, its result is kept with a note. After a cancel inside an open transaction, PostgreSQL rejects further statements until `ROLLBACK`; MySQL and SQL Server keep the transaction open. MySQL's `SLEEP()` returns 1 when cancelled instead of failing, and some Oracle calls, such as `DBMS_SESSION.SLEEP`, only stop when they finish. **SQLite** can't stop a statement once it has started: Cancel and the timeout stop the statements after it.
 - MySQL `DELIMITER` scripts aren't supported yet, for running or formatting (Run SQL File says so instead of running them). MySQL function, procedure and trigger DDL is shown for reading; running it needs a client that supports `DELIMITER`.
 - **Keyboard shortcuts** (**Ctrl+Enter**, **Ctrl+Shift+Enter**, and **Ctrl+S** in a New Query editor) apply only in SQL editors linked to a DB Deck connection. If another extension also uses **Ctrl+Enter** in the same editor, change one in **Keyboard Shortcuts** (search for `dbDeck.runQuery`), or use the ▶ buttons.
 - **Autocomplete** reads the tables in the current statement without running anything. After changing the schema outside DB Deck, **Refresh** the connection to update the suggestions.
