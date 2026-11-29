@@ -27,6 +27,13 @@ export interface TableViewState {
   total?: string;
   /** A MongoDB collection: the box is a Filter (mongosh syntax, not SQL) and rows are documents (Open Document). */
   document?: { placeholder: string };
+  /**
+   * A Redis key's value: one page in Redis's order (no filter, paging, sort or Count). `edit.key` (field / member) is
+   * fixed on existing rows and typed in new ones; there is no NULL. `rows`: Add Row and Delete Rows apply (not for
+   * strings). `locked`: existing cells (`row:col`) shown as hex or shortened, which can't be written back.
+   * `newCells`: what an untouched cell of a new row means, by column (`required`, `empty`, `end`).
+   */
+  keyView?: { rows: boolean; locked: string[]; newCells: Record<string, string>; note: string };
 }
 
 /** Grid actions from VS Code's context menu, carried out by the webview on its selection. */

@@ -224,7 +224,8 @@ function renderResult(result: StatementResult, index: number, table: TableViewSt
   section.append(header);
   if (columnsMenu === index && !result.error) section.append(renderColumnsMenu(result, index));
   // The filter bar stays above an error too, so a bad condition can be fixed in place.
-  if (table) section.append(renderFilterBar(table), renderPager(result, table));
+  // A Redis key is one page in Redis's order: no filter, paging or Count.
+  if (table && !table.keyView) section.append(renderFilterBar(table), renderPager(result, table));
   if (table && !result.error) section.append(renderEditBar(table));
   if (table && !result.error && confirm) section.append(renderConfirm(confirm));
 
@@ -389,6 +390,8 @@ function renderEditBar(table: TableViewState): HTMLElement {
   const documents = !!table.edit.documents;
   if (documents) {
     bar.append(editButton('Insert Document…', () => vscode.postMessage({ type: 'insertDocument' })), editButton('Delete Rows', () => runEditCommand('deleteRows')));
+  } else if (table.keyView && !table.keyView.rows) {
+    // A Redis string: one value to edit, nothing to add or delete here.
   } else {
     bar.append(editButton('Add Row', () => runEditCommand('addRow')), editButton('Delete Rows', () => runEditCommand('deleteRows')));
   }
@@ -403,10 +406,12 @@ function renderEditBar(table: TableViewState): HTMLElement {
         pending = emptyPending();
         pendingChanged();
       }),
-      el('span', 'note', 'Paging, sorting and filtering wait until you save or discard.'),
+      ...(table.keyView ? [] : [el('span', 'note', 'Paging, sorting and filtering wait until you save or discard.')]),
     );
   } else if (documents) {
     bar.append(el('span', 'note', 'Open Document (right-click) edits a document in its own tab. Deletes are saved only when you click Save.'));
+  } else if (table.keyView) {
+    bar.append(el('span', 'note', table.keyView.note));
   } else {
     bar.append(el('span', 'note', 'Double-click a cell to edit. Changes are saved only when you click Save.'));
   }
@@ -472,12 +477,48 @@ function cancelConfirm(): void {
  * Editing applies to table views of tables with a primary key, on the first (only) result. `cells`: cell edits and
  * new rows; a MongoDB collection only deletes rows here (documents are edited in their own tab).
  */
-function editTarget(): { result: StatementResult; readOnly: Set<number>; key: Set<number>; cells: boolean } | undefined {
+interface EditTarget {
+  result: StatementResult;
+  readOnly: Set<number>;
+  key: Set<number>;
+  /** Cell edits and new rows (not a MongoDB collection). */
+  cells: boolean;
+  /** Add Row and Delete Rows apply (not a Redis string). */
+  rows: boolean;
+  /** Set to NULL applies (not Redis: it has no NULL). */
+  nullable: boolean;
+  /** Key columns can't be edited on existing rows (a Redis field or member: delete and add instead). */
+  fixedKey: boolean;
+  /** Existing cells that can't be edited (`row:col`). */
+  locked: Set<string>;
+  /** What an untouched cell of a new row means, by column name. */
+  newCells: Record<string, string>;
+}
+
+function editTarget(): EditTarget | undefined {
   const table = current?.table;
   const result = current?.results[0];
   if (!table || !result || result.error || 'reason' in table.edit) return undefined;
   const index = (names: string[]) => new Set(names.map((n) => result.columns.indexOf(n)).filter((i) => i >= 0));
-  return { result, readOnly: index(table.edit.readOnly), key: index(table.edit.key), cells: !table.edit.documents };
+  const kv = table.keyView;
+  return {
+    result,
+    readOnly: index(table.edit.readOnly),
+    key: index(table.edit.key),
+    cells: !table.edit.documents,
+    rows: kv ? kv.rows : true,
+    nullable: !kv,
+    fixedKey: !!kv,
+    locked: new Set(kv?.locked ?? []),
+    newCells: kv?.newCells ?? {},
+  };
+}
+
+/** Whether a cell can't be edited. `row`: the original row index, or the row count + i for new row i. */
+function cellLocked(t: EditTarget, row: number, col: number): boolean {
+  if (t.readOnly.has(col)) return true;
+  if (row >= t.result.rows.length) return false;
+  return t.locked.has(`${row}:${col}`) || (t.fixedKey && t.key.has(col));
 }
 
 function renderTable(result: StatementResult, index: number, table: TableViewState | undefined): HTMLElement {
@@ -493,7 +534,8 @@ function renderTable(result: StatementResult, index: number, table: TableViewSta
     const name = result.columns[col];
     // Query results can repeat a column name, so they sort by position; table views sort by name in the database.
     const active = sort && sort.column === (table ? name : String(col)) ? sort.direction : undefined;
-    headRow.append(renderHeader(name, index, col, active, !!table && dirty(), () => {
+    const fixedOrder = table?.keyView ? 'Shown in Redis’s order; Export or copy to sort elsewhere.' : undefined;
+    headRow.append(renderHeader(name, index, col, active, !!fixedOrder || (!!table && dirty()), fixedOrder, () => {
       const next = nextSort(active);
       if (table) {
         requestSort(next && { column: name, direction: next });
@@ -525,21 +567,21 @@ function renderTable(result: StatementResult, index: number, table: TableViewSta
       const original = result.rows[i][col];
       const td = valueCell(editing ? shownValue(pending, i, col, original) : original);
       if (editing && isEdited(pending, i, col)) td.classList.add('edited');
-      if (editing?.readOnly.has(col)) td.classList.add('readonly');
+      if (editing && cellLocked(editing, i, col)) td.classList.add('readonly');
       tr.append(td);
     });
     body.append(tr);
   }
   // New rows go after the page's rows; untouched cells show DEFAULT (the database fills them in).
   if (editing) {
-    pending.inserted.forEach((cells) => {
+    pending.inserted.forEach((cells, n) => {
       const tr = el('tr', 'inserted');
       tr.append(el('td', 'rownum', '+'));
       visible.forEach((col) => {
         const td = cells.has(col) ? valueCell(cells.get(col)!) : el('td', undefined, '');
         if (cells.has(col)) td.classList.add('edited');
-        else td.append(el('span', 'default', 'DEFAULT'));
-        if (editing.readOnly.has(col)) td.classList.add('readonly');
+        else td.append(el('span', 'default', editing.newCells[result.columns[col]] ?? 'DEFAULT'));
+        if (cellLocked(editing, result.rows.length + n, col)) td.classList.add('readonly');
         tr.append(td);
       });
       body.append(tr);
@@ -548,7 +590,7 @@ function renderTable(result: StatementResult, index: number, table: TableViewSta
   grid.append(body);
   wrap.append(grid);
   orders.set(index, order);
-  attachSelection(wrap, body, index, visible.length, !!editing?.cells, !!editing);
+  attachSelection(wrap, body, index, visible.length, editing);
   return wrap;
 }
 
@@ -569,7 +611,10 @@ function valueCell(value: Cell): HTMLTableCellElement {
  * VS Code's own menu (package.json webview/context) for the grid section.
  * In an editable table: double-click, Enter or F2 edits a cell; Ctrl/Cmd+0 sets the selection to NULL.
  */
-function attachSelection(wrap: HTMLElement, body: HTMLTableSectionElement, index: number, columnCount: number, editable: boolean, deletable: boolean): void {
+function attachSelection(wrap: HTMLElement, body: HTMLTableSectionElement, index: number, columnCount: number, editing: EditTarget | undefined): void {
+  const editable = !!editing?.cells;
+  const deletable = !!editing?.rows;
+  const nullable = editable && !!editing?.nullable;
   wrap.tabIndex = 0;
   wrap.dataset.index = String(index);
   // dbDeckDocument: a MongoDB collection view's grid offers Open Document.
@@ -578,6 +623,9 @@ function attachSelection(wrap: HTMLElement, body: HTMLTableSectionElement, index
     webviewSection: 'grid',
     dbDeckEditable: editable,
     dbDeckDeletable: deletable,
+    // Set to NULL (not Redis) and Add Row (not a Redis string).
+    dbDeckNullable: nullable,
+    dbDeckAddable: editable && deletable,
     dbDeckDocument: isDocument,
     preventDefaultContextMenuItems: true,
   });
@@ -620,7 +668,7 @@ function attachSelection(wrap: HTMLElement, body: HTMLTableSectionElement, index
     if (mod && event.key.toLowerCase() === 'a') {
       event.preventDefault();
       setSelection(selectAll(index, body.rows.length, columnCount));
-    } else if (editable && mod && event.key === '0') {
+    } else if (nullable && mod && event.key === '0') {
       event.preventDefault();
       runEditCommand('setNull');
     } else if (editable && !mod && (event.key === 'Enter' || event.key === 'F2') && selection?.index === index) {
@@ -643,7 +691,7 @@ function openEditor(rowPos: number, screenCol: number): void {
   const visible = visibleOf(0);
   const col = visible[screenCol];
   const td = body?.rows[rowPos]?.cells[screenCol + 1];
-  if (!target?.cells || !td || col === undefined || target.readOnly.has(col)) return;
+  if (!target?.cells || !td || col === undefined || cellLocked(target, rowPos, col)) return;
   const existing = rowPos < target.result.rows.length;
   const insertIndex = rowPos - target.result.rows.length;
   if (existing && pending.deleted.has(rowPos)) return;
@@ -675,7 +723,7 @@ function openEditor(rowPos: number, screenCol: number): void {
     } else {
       rerender();
     }
-    const next = move && nextEditableColumn(screenCol, move, target.readOnly, visible);
+    const next = move && nextEditableColumn(screenCol, move, (c) => cellLocked(target, rowPos, c), visible);
     if (next !== undefined) openEditor(rowPos, next);
     else root.querySelector<HTMLElement>('.table-wrap')?.focus({ preventScroll: true });
   };
@@ -697,8 +745,8 @@ function openEditor(rowPos: number, screenCol: number): void {
 }
 
 /** The next screen column (from `screenCol`, in `step` direction) whose original column can be edited. */
-function nextEditableColumn(screenCol: number, step: 1 | -1, readOnly: Set<number>, visible: number[]): number | undefined {
-  for (let c = screenCol + step; c >= 0 && c < visible.length; c += step) if (!readOnly.has(visible[c])) return c;
+function nextEditableColumn(screenCol: number, step: 1 | -1, locked: (col: number) => boolean, visible: number[]): number | undefined {
+  for (let c = screenCol + step; c >= 0 && c < visible.length; c += step) if (!locked(visible[c])) return c;
   return undefined;
 }
 
@@ -708,6 +756,8 @@ function runEditCommand(command: EditCommand): void {
   const target = editTarget();
   if (!target || confirm) return;
   if (!target.cells && command !== 'deleteRows') return;
+  if ((command === 'addRow' || command === 'deleteRows') && !target.rows) return;
+  if (command === 'setNull' && !target.nullable) return;
   const rowCount = target.result.rows.length;
   const visible = visibleOf(0);
   const range = selection?.index === 0 ? rangeOf(selection, visible.length) : undefined;
@@ -715,9 +765,10 @@ function runEditCommand(command: EditCommand): void {
   if (command === 'addRow') {
     const i = addRow(pending);
     pendingChanged();
-    // Start typing in the first visible column that isn't the key (usually generated) and isn't read-only.
-    const preferred = visible.findIndex((c) => !target.key.has(c) && !target.readOnly.has(c));
-    const first = preferred >= 0 ? preferred : nextEditableColumn(-1, 1, target.readOnly, visible);
+    // Start typing in the first visible column that isn't the key (usually generated) and isn't read-only; a Redis
+    // element starts with its name (the key column).
+    const preferred = target.fixedKey ? -1 : visible.findIndex((c) => !target.key.has(c) && !target.readOnly.has(c));
+    const first = preferred >= 0 ? preferred : nextEditableColumn(-1, 1, (c) => target.readOnly.has(c), visible);
     if (first !== undefined) openEditor(rowCount + i, first);
     return;
   }
@@ -729,7 +780,7 @@ function runEditCommand(command: EditCommand): void {
   } else {
     for (let r = range.top; r <= range.bottom; r++) {
       for (const c of visible.slice(range.left, range.right + 1)) {
-        if (target.readOnly.has(c)) continue;
+        if (cellLocked(target, r, c)) continue;
         if (r < rowCount) {
           if (!pending.deleted.has(r)) setCell(pending, r, c, null, target.result.rows[r][c]);
         } else {
@@ -810,7 +861,7 @@ function copySelection(format: CopyFormat): void {
   vscode.postMessage({ type: 'copy', index: sel.index, format, ...copyRequestOf(sel, order, visibleOf(sel.index)) });
 }
 
-function renderHeader(name: string, index: number, col: number, active: SortKey['direction'] | undefined, disabled: boolean, onSort: () => void): HTMLElement {
+function renderHeader(name: string, index: number, col: number, active: SortKey['direction'] | undefined, disabled: boolean, disabledTitle: string | undefined, onSort: () => void): HTMLElement {
   const th = el('th');
   // Right-click opens VS Code's menu for headers (Hide Column); it acts on the header remembered here.
   th.dataset.vscodeContext = JSON.stringify({ webviewSection: 'header', preventDefaultContextMenuItems: true });
@@ -820,7 +871,7 @@ function renderHeader(name: string, index: number, col: number, active: SortKey[
   sortButton.type = 'button';
   sortButton.disabled = disabled;
   sortButton.title = disabled
-    ? DIRTY_HINT
+    ? (disabledTitle ?? DIRTY_HINT)
     : active === 'asc'
       ? 'Sorted ascending. Click to sort descending.'
       : active === 'desc'
@@ -956,6 +1007,12 @@ interface DetailTarget {
   value: Cell | undefined;
   editable: boolean;
   binary: boolean;
+  /** Set to NULL applies (not Redis). */
+  nullable: boolean;
+  /** What an untouched new cell means (`DEFAULT`, or a Redis key view's `required` / `empty` / `end`). */
+  newLabel: string;
+  /** Why `binary` cells can't be edited. */
+  lockedNote: string;
   /** Original row index of an existing row, or which new row. */
   existingRow?: number;
   insertIndex?: number;
@@ -972,12 +1029,12 @@ function detailTarget(): DetailTarget | undefined {
   const order = orders.get(sel.index) ?? [];
   const editing = current.table && sel.index === 0 ? editTarget() : undefined;
   const name = result.columns[col];
-  const binary = !!editing?.readOnly.has(col);
   if (sel.focus.row < order.length) {
     const row = order[sel.focus.row];
     const original = result.rows[row]?.[col];
     if (original === undefined) return undefined;
     const deleted = !!editing && pending.deleted.has(row);
+    const binary = !!editing && cellLocked(editing, row, col);
     return {
       index: sel.index,
       col,
@@ -985,6 +1042,7 @@ function detailTarget(): DetailTarget | undefined {
       value: editing ? shownValue(pending, row, col, original) : original,
       editable: !!editing?.cells && !binary && !deleted && !confirm,
       binary,
+      ...detailRules(editing, name, binary && !!editing?.fixedKey && editing.key.has(col)),
       existingRow: row,
       key: `${row}:${col}`,
       rowLabel: `Row ${((current.table?.offset ?? 0) + row + 1).toLocaleString()}${deleted ? ' (deleted)' : ''}`,
@@ -992,7 +1050,8 @@ function detailTarget(): DetailTarget | undefined {
   }
   const insertIndex = sel.focus.row - order.length;
   const cells = editing ? pending.inserted[insertIndex] : undefined;
-  if (!cells) return undefined;
+  if (!cells || !editing) return undefined;
+  const binary = editing.readOnly.has(col);
   return {
     index: sel.index,
     col,
@@ -1000,9 +1059,24 @@ function detailTarget(): DetailTarget | undefined {
     value: cells.has(col) ? cells.get(col)! : undefined,
     editable: !binary && !confirm,
     binary,
+    ...detailRules(editing, name, false),
     insertIndex,
     key: `+${insertIndex}:${col}`,
     rowLabel: 'New row',
+  };
+}
+
+/** The detail pane's NULL / DEFAULT / read-only wording for the view on screen. */
+function detailRules(editing: EditTarget | undefined, name: string, fixedName: boolean): Pick<DetailTarget, 'nullable' | 'newLabel' | 'lockedNote'> {
+  const keyView = !!editing?.fixedKey;
+  return {
+    nullable: !editing || editing.nullable,
+    newLabel: editing?.newCells[name] ?? 'DEFAULT',
+    lockedNote: !keyView
+      ? 'Binary column: the grid only has the shortened hex, so it can’t be edited here.'
+      : fixedName
+        ? 'A name can’t be edited: delete the row and add a new one.'
+        : 'Shown as hex (not text) or shortened, so DB Deck can’t write it back. Use the command editor.',
   };
 }
 
@@ -1077,7 +1151,7 @@ function fillDetail(pane: HTMLElement, target: DetailTarget | undefined): void {
   }
   const value = target.value;
   const status =
-    value === undefined ? 'DEFAULT' : value === null ? 'NULL' : value === '' ? 'empty string' : `${value.length.toLocaleString()} character${value.length === 1 ? '' : 's'}`;
+    value === undefined ? target.newLabel : value === null ? 'NULL' : value === '' ? 'empty string' : `${value.length.toLocaleString()} character${value.length === 1 ? '' : 's'}`;
   const type = current?.table && target.index === 0 ? current.table.types[target.name] : undefined;
   head.append(el('span', 'detail-title', target.name), close);
   const meta = el('div', 'detail-meta', [type, target.rowLabel, status].filter(Boolean).join(' · '));
@@ -1106,7 +1180,7 @@ function fillDetail(pane: HTMLElement, target: DetailTarget | undefined): void {
     const editor = el('textarea', 'detail-editor');
     editor.spellcheck = false;
     editor.value = detailDraft?.key === target.key ? detailDraft.value : (value ?? '');
-    editor.placeholder = value === null ? 'NULL' : value === undefined ? 'DEFAULT' : '';
+    editor.placeholder = value === null ? 'NULL' : value === undefined ? target.newLabel : '';
     editor.setAttribute('aria-label', `Edit ${target.name}`);
     editor.addEventListener('input', () => {
       detailDraft = { key: target.key, value: editor.value };
@@ -1150,15 +1224,15 @@ function fillDetail(pane: HTMLElement, target: DetailTarget | undefined): void {
     });
     format.title = 'Indent the JSON in the editor (changes the saved text)';
     const actions = el('div', 'detail-actions');
-    actions.append(applyButton, el('span', 'detail-hint', 'Ctrl+Enter'), button('Revert', false, revert), setNull, format);
+    actions.append(applyButton, el('span', 'detail-hint', 'Ctrl+Enter'), button('Revert', false, revert), ...(target.nullable ? [setNull] : []), format);
     body.append(editor, actions);
   } else {
-    if (value === undefined) body.append(el('div', 'detail-placeholder', 'DEFAULT — the database fills this in.'));
+    if (value === undefined) body.append(el('div', 'detail-placeholder', target.newLabel === 'DEFAULT' ? 'DEFAULT — the database fills this in.' : target.newLabel));
     else if (value === null) body.append(el('div', 'detail-placeholder null', 'NULL'));
     else body.append(el('pre', 'detail-value', showJson ? indentJson(value) : value));
     if (json && showJson && target.editable) body.append(el('div', 'detail-note', 'Switch to Raw to edit.'));
   }
-  if (target.binary) body.append(el('div', 'detail-note', 'Binary column: the grid only has the shortened hex, so it can’t be edited here.'));
+  if (target.binary && current?.table && !('reason' in current.table.edit)) body.append(el('div', 'detail-note', target.lockedNote));
   pane.replaceChildren(head, meta, modes, body);
 }
 

@@ -1,9 +1,11 @@
+import { randomUUID } from 'crypto';
 import type * as redisLibType from './redisLib';
+import { cliArg, keyCommands, KeyConflict } from '../keyvalue/changes';
 import { commandName, CommandSyntaxError, parseCommandLine, readingCommand, refusedCommand, splitCommandRanges } from '../keyvalue/commandLine';
 import { localForward, type LocalForward } from '../ssh/localForward';
-import type { Cell, ConnectionConfig, KeyContent, KeyDatabase, KeyEntry, KeyValueDriver, RunOptions, StatementResult, StreamOpener } from '../types';
+import type { Cell, ConnectionConfig, KeyChange, KeyContent, KeyDatabase, KeyEntry, KeyValueDriver, NewKey, RunOptions, StatementResult, StreamOpener } from '../types';
 import { errorMessage, MAX_ROWS, runEach } from './common';
-import { bytesText, cellOf, keyText, replyGrid, streamGrid, type StreamEntry } from './redisValues';
+import { bytesText, cellOf, keyText, MAX_VALUE_BYTES, replyGrid, streamGrid, type StreamEntry } from './redisValues';
 
 type RedisLib = typeof redisLibType;
 type Client = InstanceType<RedisLib['Redis']>;
@@ -99,18 +101,30 @@ export class RedisDriver implements KeyValueDriver {
     );
     const notes = new Set<string>();
     const cell = (v: unknown): Cell => cellOf(v, notes);
+    // The exact bytes behind editable cells (phase 5); shortened ones aren't kept, so they can't be matched.
+    const keep = (b: Buffer): Uint8Array | undefined => (b.length > MAX_VALUE_BYTES ? undefined : b);
     const base = { type, ttlMs: Number(ttlMs), memory };
     const done = (c: Omit<KeyContent, 'type' | 'ttlMs' | 'memory'>): KeyContent => ({ ...base, ...c, messages: [...(c.messages ?? []), ...notes] });
     const scanAll = async (command: 'HSCAN' | 'SSCAN', pairs: boolean) => {
       const rows: Cell[][] = [];
+      const raw: (Uint8Array | undefined)[][] = [];
       let cursor = '0';
       do {
         const [c, items] = (await client.callBuffer(command, k, cursor, 'COUNT', '1000')) as [Buffer, Buffer[]];
         cursor = c.toString();
-        if (pairs) for (let i = 0; i + 1 < items.length; i += 2) rows.push([cell(items[i]), cell(items[i + 1])]);
-        else for (const item of items) rows.push([cell(item)]);
+        if (pairs) {
+          for (let i = 0; i + 1 < items.length; i += 2) {
+            rows.push([cell(items[i]), cell(items[i + 1])]);
+            raw.push([keep(items[i]), keep(items[i + 1])]);
+          }
+        } else {
+          for (const item of items) {
+            rows.push([cell(item)]);
+            raw.push([keep(item)]);
+          }
+        }
       } while (cursor !== '0' && rows.length < MAX_ROWS);
-      return rows.slice(0, MAX_ROWS);
+      return { rows: rows.slice(0, MAX_ROWS), raw: raw.slice(0, MAX_ROWS) };
     };
     switch (type) {
       case 'none':
@@ -120,29 +134,33 @@ export class RedisDriver implements KeyValueDriver {
         const value = (await client.callBuffer('GET', k)) as Buffer | null;
         const shown = value ? bytesText(value) : undefined;
         if (shown?.shortened) notes.add(`The value is ${length.toLocaleString('en-US')} bytes; DB Deck shows the first 1 MB.`);
-        return done({ columns: ['value'], rows: [[shown ? shown.text : null]], length, truncated: false });
+        return done({ columns: ['value'], rows: [[shown ? shown.text : null]], raw: [[value ? keep(value) : undefined]], length, truncated: false });
       }
       case 'hash': {
         const length = Number(await client.hlen(k));
-        const rows = await scanAll('HSCAN', true);
-        return done({ columns: ['field', 'value'], rows, length, truncated: rows.length < length });
+        const { rows, raw } = await scanAll('HSCAN', true);
+        return done({ columns: ['field', 'value'], rows, raw, length, truncated: rows.length < length });
       }
       case 'set': {
         const length = Number(await client.scard(k));
-        const rows = await scanAll('SSCAN', false);
-        return done({ columns: ['member'], rows, length, truncated: rows.length < length });
+        const { rows, raw } = await scanAll('SSCAN', false);
+        return done({ columns: ['member'], rows, raw, length, truncated: rows.length < length });
       }
       case 'list': {
         const length = Number(await client.llen(k));
         const items = (await client.callBuffer('LRANGE', k, '0', String(MAX_ROWS - 1))) as Buffer[];
-        return done({ columns: ['index', 'value'], rows: items.map((v, i) => [String(i), cell(v)]), length, truncated: items.length < length });
+        return done({ columns: ['index', 'value'], rows: items.map((v, i) => [String(i), cell(v)]), raw: items.map((v) => [undefined, keep(v)]), length, truncated: items.length < length });
       }
       case 'zset': {
         const length = Number(await client.zcard(k));
         const items = (await client.callBuffer('ZRANGE', k, '0', String(MAX_ROWS - 1), 'WITHSCORES')) as Buffer[];
         const rows: Cell[][] = [];
-        for (let i = 0; i + 1 < items.length; i += 2) rows.push([cell(items[i]), items[i + 1].toString()]);
-        return done({ columns: ['member', 'score'], rows, length, truncated: rows.length < length });
+        const raw: (Uint8Array | undefined)[][] = [];
+        for (let i = 0; i + 1 < items.length; i += 2) {
+          rows.push([cell(items[i]), items[i + 1].toString()]);
+          raw.push([keep(items[i]), items[i + 1]]);
+        }
+        return done({ columns: ['member', 'score'], rows, raw, length, truncated: rows.length < length });
       }
       case 'stream': {
         const length = Number(await client.xlen(k));
@@ -225,6 +243,138 @@ export class RedisDriver implements KeyValueDriver {
       if (last) last.messages = [...(last.messages ?? []), 'MULTI without EXEC: DB Deck sent DISCARD, so nothing queued ran.'];
     }
     return results;
+  }
+
+  /**
+   * One save of a key view (decisions K2–K4): on a short-lived client, WATCH the key, re-read the type and every
+   * original the changes touch, and only if all match send the commands in one MULTI / EXEC. EXEC answering nil
+   * (the key changed after WATCH) is a conflict too. Nothing is written on a conflict.
+   */
+  async applyKeyChanges(database: number, key: Uint8Array, type: string, changes: KeyChange[]): Promise<void> {
+    this.refuseReadOnly();
+    if (!changes.length) return;
+    const k = Buffer.from(key);
+    const client = await this.open(database, () => {});
+    try {
+      await client.callBuffer('WATCH', k);
+      const checks = client.pipeline();
+      checks.callBuffer('TYPE', k);
+      for (const c of changes) {
+        const read = originalRead(c);
+        if (read) checks.callBuffer(read[0], k, ...read.slice(1).map((a) => (typeof a === 'string' ? a : Buffer.from(a))));
+      }
+      const answers = (await checks.exec()) ?? [];
+      const conflict = (what: string) => new KeyConflict(`${what} Nothing was saved: show the key again to see its current value.`);
+      if (answers[0]?.[0]) throw new Error(errorMessage(answers[0][0]));
+      const now = bytesString(answers[0]?.[1]);
+      if (now !== type) {
+        await client.call('UNWATCH');
+        throw conflict(now === 'none' ? 'The key was deleted since it was read.' : `The key is now a ${now}.`);
+      }
+      // Only now: with another type, the reads fail with WRONGTYPE.
+      const replies = answers.map(([err, reply]) => {
+        if (err) throw new Error(errorMessage(err));
+        return reply;
+      });
+      let i = 1;
+      for (const c of changes) {
+        if (!originalRead(c)) continue;
+        if (!originalMatches(c, replies[i++])) {
+          await client.call('UNWATCH');
+          throw conflict(describeConflict(c));
+        }
+      }
+      const marker = Buffer.from(`dbdeck:deleted:${randomUUID()}`);
+      const commands = keyCommands(key, changes, marker).map(([name, ...args]) => [Buffer.from(name).toString(), ...args.map((a) => Buffer.from(a))]);
+      const tx = client.multi();
+      for (const [name, ...args] of commands) tx.callBuffer(name as string, ...(args as Buffer[]));
+      const result = await tx.exec();
+      if (result === null) throw conflict('The key changed while DB Deck was saving.');
+      const failed = result.findIndex(([err]) => err);
+      if (failed >= 0) {
+        // Redis doesn't roll back a transaction whose command fails at run time (the checks above make this rare).
+        throw new Error(`Redis refused ${commands[failed][0]} (${errorMessage(result[failed][0])})${failed ? `; the ${failed} command${failed === 1 ? '' : 's'} before it in the transaction were applied` : ''}. Show the key again to see its current value.`);
+      }
+    } finally {
+      await client.quit().catch(() => client.disconnect());
+    }
+  }
+
+  async setTtl(database: number, key: Uint8Array, ttlMs: number | undefined): Promise<void> {
+    this.refuseReadOnly();
+    const client = await this.browseClient(database);
+    const k = Buffer.from(key);
+    if (ttlMs === undefined) {
+      if (!Number(await client.exists(k))) throw new Error(GONE);
+      await client.persist(k);
+      return;
+    }
+    if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0) throw new Error('A TTL is a whole number of milliseconds above 0.');
+    if (!Number(await client.pexpire(k, ttlMs))) throw new Error(GONE);
+  }
+
+  async renameKey(database: number, key: Uint8Array, to: Uint8Array): Promise<void> {
+    this.refuseReadOnly();
+    if (!to.length) throw new Error('A key name can’t be empty.');
+    const client = await this.browseClient(database);
+    let renamed: unknown;
+    try {
+      renamed = await client.callBuffer('RENAMENX', Buffer.from(key), Buffer.from(to));
+    } catch (err) {
+      if (/no such key/i.test(errorMessage(err))) throw new Error(GONE);
+      throw err;
+    }
+    if (!Number(renamed)) throw new KeyConflict(`A key named ${cliArg(to)} already exists in db${database}. Nothing was renamed.`);
+  }
+
+  async deleteKey(database: number, key: Uint8Array): Promise<void> {
+    this.refuseReadOnly();
+    const client = await this.browseClient(database);
+    const k = Buffer.from(key);
+    let removed: unknown;
+    try {
+      // UNLINK frees a big value in the background (Redis 4.0+).
+      removed = await client.callBuffer('UNLINK', k);
+    } catch (err) {
+      if (!/unknown command/i.test(errorMessage(err))) throw err;
+      removed = await client.callBuffer('DEL', k);
+    }
+    if (!Number(removed)) throw new Error(GONE);
+  }
+
+  async createKey(database: number, key: Uint8Array, value: NewKey): Promise<void> {
+    this.refuseReadOnly();
+    if (!key.length) throw new Error('A key name can’t be empty.');
+    const k = Buffer.from(key);
+    const command: Buffer[] =
+      value.type === 'string'
+        ? [Buffer.from('SET'), k, Buffer.from(value.value)]
+        : value.type === 'hash'
+          ? [Buffer.from('HSET'), k, Buffer.from(value.field), Buffer.from(value.value)]
+          : value.type === 'list'
+            ? [Buffer.from('RPUSH'), k, Buffer.from(value.value)]
+            : value.type === 'set'
+              ? [Buffer.from('SADD'), k, Buffer.from(value.member)]
+              : [Buffer.from('ZADD'), k, Buffer.from(value.score), Buffer.from(value.member)];
+    const taken = () => new KeyConflict(`A key named ${cliArg(key)} already exists in db${database}. Nothing was created.`);
+    const client = await this.open(database, () => {});
+    try {
+      await client.callBuffer('WATCH', k);
+      if (Number(await client.exists(k))) {
+        await client.call('UNWATCH');
+        throw taken();
+      }
+      const result = await client.multi().callBuffer(command[0].toString(), ...command.slice(1)).exec();
+      if (result === null) throw taken();
+      if (result[0]?.[0]) throw new Error(errorMessage(result[0][0]));
+    } finally {
+      await client.quit().catch(() => client.disconnect());
+    }
+  }
+
+  /** Writes are checked here too, not only by hiding the menus and grid controls (core rule 4). */
+  private refuseReadOnly(): void {
+    if (this.config.readOnly) throw new Error('This connection is read-only, so DB Deck doesn’t change its keys.');
   }
 
   async close(): Promise<void> {
@@ -311,6 +461,89 @@ export class RedisDriver implements KeyValueDriver {
     }
     return client;
   }
+}
+
+const GONE = 'The key doesn’t exist any more. Refresh the tree to see the keys as they are now.';
+
+/** The command that reads a change's original under WATCH (undefined: nothing to check, RPUSH). */
+function originalRead(c: KeyChange): [string, ...(string | Uint8Array)[]] | undefined {
+  switch (c.kind) {
+    case 'set':
+      return ['GET'];
+    case 'hset':
+      return c.original === undefined ? ['HEXISTS', c.field] : ['HGET', c.field];
+    case 'hdel':
+      return ['HGET', c.field];
+    case 'lset':
+    case 'ldel':
+      return ['LINDEX', String(c.index)];
+    case 'rpush':
+      return undefined;
+    case 'sadd':
+    case 'srem':
+      return ['SISMEMBER', c.member];
+    case 'zadd':
+    case 'zrem':
+      return ['ZSCORE', c.member];
+  }
+}
+
+function originalMatches(c: KeyChange, reply: unknown): boolean {
+  switch (c.kind) {
+    case 'set':
+    case 'hdel':
+    case 'lset':
+    case 'ldel':
+      return sameBytes(reply, c.original);
+    case 'hset':
+      return c.original === undefined ? Number(reply) === 0 : sameBytes(reply, c.original);
+    case 'rpush':
+      return true;
+    case 'sadd':
+      return Number(reply) === 0;
+    case 'srem':
+      return Number(reply) === 1;
+    case 'zadd':
+      return c.original === undefined ? reply === null : bytesString(reply) === c.original;
+    case 'zrem':
+      return bytesString(reply) === c.original;
+  }
+}
+
+/** Why a change's check failed, as a sentence. */
+function describeConflict(c: KeyChange): string {
+  const added = (what: string) => `${what} was added since the key was read.`;
+  const changed = (what: string) => `${what} changed or was removed since the key was read.`;
+  switch (c.kind) {
+    case 'set':
+      return changed('The value');
+    case 'hset':
+      return c.original === undefined ? added(`Field ${cliArg(c.field)}`) : changed(`Field ${cliArg(c.field)}`);
+    case 'hdel':
+      return changed(`Field ${cliArg(c.field)}`);
+    case 'lset':
+    case 'ldel':
+      return changed(`Element ${c.index}`);
+    case 'rpush':
+      return changed('The list');
+    case 'sadd':
+      return added(`Member ${cliArg(c.member)}`);
+    case 'srem':
+      return `Member ${cliArg(c.member)} was removed since the key was read.`;
+    case 'zadd':
+      return c.original === undefined ? added(`Member ${cliArg(c.member)}`) : changed(`The score of ${cliArg(c.member)}`);
+    case 'zrem':
+      return changed(`The score of ${cliArg(c.member)}`);
+  }
+}
+
+function sameBytes(reply: unknown, expected: Uint8Array): boolean {
+  return reply instanceof Uint8Array && Buffer.compare(Buffer.from(reply), Buffer.from(expected)) === 0;
+}
+
+function bytesString(reply: unknown): string | null {
+  if (reply === null || reply === undefined) return null;
+  return reply instanceof Uint8Array ? Buffer.from(reply).toString() : String(reply);
 }
 
 /** ioredis and its command table, loaded on first use: dist/redis.js in the extension (esbuild.mjs LIBRARY_BUNDLES). */

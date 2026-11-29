@@ -14,8 +14,8 @@ import { MongoEditor } from './document/mongoEditor';
 import { SavedQueries } from './saved/savedQueries';
 import { ConnectionFolderNode, ConnectionNode, ConnectionsTree, DatabaseNode, EnvGroupNode, FolderNode, SchemaNode, ObjectNode, TableNode, tableLabel, type TreeNode } from './tree/ConnectionsTree';
 import { CollectionNode, MongoDatabaseNode } from './tree/documentTree';
-import { AllDatabasesNode, KeyNode, LoadMoreKeysNode, RedisDatabaseNode } from './tree/keyTree';
-import { KeyViews } from './keyvalue/keyView';
+import { AllDatabasesNode, ancestorDatabase, KeyNode, LoadMoreKeysNode, RedisDatabaseNode } from './tree/keyTree';
+import { KeyActions, type KeyRef } from './keyvalue/keyActions';
 import { ObjectCommands } from './tree/objectCommands';
 import { HistoryNode, HistoryTree } from './tree/HistoryTree';
 import { SavedQueriesTree, SavedQueryNode } from './tree/SavedQueriesTree';
@@ -40,7 +40,11 @@ export function activate(context: vscode.ExtensionContext) {
   const tree = new ConnectionsTree(manager, context.extensionUri);
   const panel = new ResultsPanel(context.extensionUri);
   const queries = new QueryController(context, manager, panel);
-  const keyViews = new KeyViews(manager, queries);
+  // Key actions read the database's keys again afterwards: that part of the tree, or all of it.
+  const keyActions = new KeyActions(manager, queries.keys, (connectionId, database, node) => {
+    tree.keys.reset(connectionId, database);
+    tree.refresh(node);
+  });
   const exporter = new ResultsExporter(manager, panel, queries);
   const editor = new TableEditor(manager, panel, queries);
   const sqlEditor = new SqlEditor(manager, queries);
@@ -78,7 +82,14 @@ export function activate(context: vscode.ExtensionContext) {
   const command = (id: string, handler: (...args: any[]) => unknown) =>
     vscode.commands.registerCommand(`dbDeck.${id}`, handler);
 
+  // A save emptied a key, so Redis removed it: read that database's keys again.
+  const keyRemoved = queries.keys.onDidRemoveKey(({ connectionId, database }) => {
+    tree.keys.reset(connectionId, database);
+    tree.refresh();
+  });
+
   context.subscriptions.push(
+    keyRemoved,
     envConnections,
     manager,
     panel,
@@ -251,7 +262,11 @@ export function activate(context: vscode.ExtensionContext) {
     }),
     command('openDocument', () => panel.requestDocument()),
     // Redis keys in the tree.
-    command('previewKey', (node?: KeyNode) => node instanceof KeyNode && keyViews.show(node)),
+    command('previewKey', (node?: KeyNode) => node instanceof KeyNode && queries.keys.show(node)),
+    command('setKeyTtl', (node?: KeyNode) => node instanceof KeyNode && keyActions.setTtl(keyRef(node))),
+    command('renameKey', (node?: KeyNode) => node instanceof KeyNode && keyActions.rename(keyRef(node))),
+    command('deleteKey', (node?: KeyNode) => node instanceof KeyNode && keyActions.delete(keyRef(node))),
+    command('newKey', (node?: RedisDatabaseNode) => node instanceof RedisDatabaseNode && keyActions.create(node.connectionId, node.database.index, node)),
     command('loadMoreKeys', async (node?: LoadMoreKeysNode) => {
       if (!(node instanceof LoadMoreKeysNode)) return;
       try {
@@ -353,6 +368,11 @@ export function activate(context: vscode.ExtensionContext) {
 }
 
 export function deactivate() {}
+
+/** A key node as the key actions take it. */
+function keyRef(node: KeyNode): KeyRef {
+  return { connectionId: node.connectionId, database: node.database, entry: node.entry, node: ancestorDatabase(node) };
+}
 
 /** Saved connections only: Edit, Move and Remove don't apply to .env connections (the file is their source). */
 async function pickConnection(manager: ConnectionManager, placeHolder: string) {

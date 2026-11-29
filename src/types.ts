@@ -210,9 +210,40 @@ export interface KeyContent {
   messages?: string[];
   /** Fewer rows than `length` are shown. */
   truncated: boolean;
+  /**
+   * The exact bytes behind each cell (same shape as `rows`), for edits (phase 5): undefined where the cell isn't a
+   * stored value (a list's index) or was shortened (over 1 MB), so it can't be written back or matched.
+   */
+  raw?: (Uint8Array | undefined)[][];
 }
 
-/** A Redis server's driver (`DbKind.family` 'keyvalue'). Phase 4: reads, and the command editor (`query`). */
+/**
+ * One change to a Redis key's value (phase 5, decisions K2–K4), with the bytes it was read as: the driver writes
+ * only if every original still matches (WATCH, then MULTI / EXEC).
+ */
+export type KeyChange =
+  | { kind: 'set'; value: Uint8Array; original: Uint8Array }
+  /** `original` undefined: a new field, which must not exist yet. */
+  | { kind: 'hset'; field: Uint8Array; value: Uint8Array; original?: Uint8Array }
+  | { kind: 'hdel'; field: Uint8Array; original: Uint8Array }
+  | { kind: 'lset'; index: number; value: Uint8Array; original: Uint8Array }
+  | { kind: 'ldel'; index: number; original: Uint8Array }
+  | { kind: 'rpush'; value: Uint8Array }
+  | { kind: 'sadd'; member: Uint8Array }
+  | { kind: 'srem'; member: Uint8Array }
+  /** `score` as typed (checked by `keyvalue/changes.ts`); `original` undefined: a new member. */
+  | { kind: 'zadd'; member: Uint8Array; score: string; original?: string }
+  | { kind: 'zrem'; member: Uint8Array; original: string };
+
+/** What a new key starts with (New Key…); the driver refuses a name that's taken. */
+export type NewKey =
+  | { type: 'string'; value: Uint8Array }
+  | { type: 'hash'; field: Uint8Array; value: Uint8Array }
+  | { type: 'list'; value: Uint8Array }
+  | { type: 'set'; member: Uint8Array }
+  | { type: 'zset'; member: Uint8Array; score: string };
+
+/** A Redis server's driver (`DbKind.family` 'keyvalue'): reads, the command editor (`query`) and confirmed writes. */
 export interface KeyValueDriver extends DatabaseDriver {
   /** The connection's database index (its Database field, else 0). */
   defaultDatabase(): number;
@@ -222,6 +253,20 @@ export interface KeyValueDriver extends DatabaseDriver {
   scanKeys(database: number, pattern: string, cursor: string, count: number): Promise<{ cursor: string; keys: KeyEntry[] }>;
   /** A key's value by its type, read only (decisions R5–R6). */
   readKey(database: number, key: Uint8Array): Promise<KeyContent>;
+  /**
+   * Writes the changes to one key in one MULTI / EXEC, on a short-lived client, after WATCH and re-reading every
+   * original (and the type). Throws `KeyConflict` and writes nothing when anything differs or changed meanwhile.
+   * Only after the user's Apply; refused on read-only connections.
+   */
+  applyKeyChanges(database: number, key: Uint8Array, type: string, changes: KeyChange[]): Promise<void>;
+  /** PEXPIRE, or PERSIST for `undefined`; throws when the key is gone. */
+  setTtl(database: number, key: Uint8Array, ttlMs: number | undefined): Promise<void>;
+  /** RENAMENX: never replaces another key; throws when the name is taken or the key is gone. */
+  renameKey(database: number, key: Uint8Array, to: Uint8Array): Promise<void>;
+  /** UNLINK (DEL where UNLINK is unknown); throws when the key is gone. */
+  deleteKey(database: number, key: Uint8Array): Promise<void>;
+  /** Creates a key only if the name is free (KeyConflict otherwise). */
+  createKey(database: number, key: Uint8Array, value: NewKey): Promise<void>;
 }
 
 /** A schema (PostgreSQL) or database (MySQL) as the Connections tree lists it. */

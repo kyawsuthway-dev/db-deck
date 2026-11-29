@@ -6,6 +6,7 @@ import { isBinaryType } from '../export/formats';
 import type { ColumnInfo, ConnectionConfig, Driver, FilterHints, RunOptions, SortKey, StatementResult, TableInfo } from '../types';
 import type { ResultsPanel, ResultsRequest, TableViewState } from '../views/ResultsPanel';
 import { CollectionViews, type CollectionSource } from '../document/collectionView';
+import { KeyViews } from '../keyvalue/keyView';
 import { splitSql, stripLeadingComments } from './splitSql';
 
 const FILE_CONNECTIONS_KEY = 'dbDeck.documentConnections';
@@ -109,6 +110,8 @@ export class QueryController implements vscode.Disposable {
 
   /** MongoDB collections in the Results panel (one view at a time, like tables). */
   readonly collections: CollectionViews;
+  /** Redis keys in the Results panel (one at a time, like tables). */
+  readonly keys: KeyViews;
 
   /** An editor was linked to a (different) connection. */
   readonly onDidChangeConnection = this.connectionChanged.event;
@@ -130,9 +133,16 @@ export class QueryController implements vscode.Disposable {
       async () => {
         if (!(await this.confirmDiscard())) return false;
         this.tableView = undefined;
+        this.keys.close();
         return true;
       },
       () => this.pendingCount,
+    );
+    this.keys = new KeyViews(
+      manager,
+      panel,
+      (connectionId, title, text, work, state) => this.showReadResult(connectionId, title, text, work, state),
+      () => this.clearPending(),
     );
     this.statusItem.command = 'dbDeck.selectConnection';
     this.statusItem.tooltip = 'Connection used by Run Query (click to change)';
@@ -146,6 +156,7 @@ export class QueryController implements vscode.Disposable {
       vscode.workspace.onDidCloseTextDocument((doc) => this.untitled.delete(doc.uri.toString())),
       panel.onDidRequest((request) => this.onPanelRequest(request)),
       this.collections,
+      this.keys,
     );
     this.updateStatus();
   }
@@ -303,10 +314,18 @@ export class QueryController implements vscode.Disposable {
    * Shows a read-only result that isn't an editor run (a Redis key's value): it replaces a table or collection view,
    * runs in turn on its connection (Cancel works), and isn't recorded in history.
    */
-  async showReadResult(connectionId: string, title: string, text: string, work: (options: RunOptions) => Promise<StatementResult[]>): Promise<void> {
+  async showReadResult(
+    connectionId: string,
+    title: string,
+    text: string,
+    work: (options: RunOptions) => Promise<StatementResult[]>,
+    /** The grid's table state once `work` has run (a Redis key view: editing). */
+    state?: () => TableViewState | undefined,
+  ): Promise<void> {
     if (!(await this.confirmDiscard())) return;
     this.tableView = undefined;
     this.collections.close();
+    this.keys.close();
     const token = this.panel.showLoading(title, text, vscode.ViewColumn.Active);
     let results: StatementResult[];
     try {
@@ -314,13 +333,14 @@ export class QueryController implements vscode.Disposable {
     } catch (err) {
       results = [{ sql: text, columns: [], rows: [], durationMs: 0, error: errorMessage(err) }];
     }
-    this.panel.showResults(token, title, results);
+    this.panel.showResults(token, title, results, results[0]?.error ? undefined : state?.());
   }
 
   /** Opens a table view at its first page, ordered by primary key when there is one. */
   async previewTable(connectionId: string, table: TableInfo, label: string): Promise<void> {
     if (!(await this.confirmDiscard())) return;
     this.collections.close();
+    this.keys.close();
     let columns: ColumnInfo[];
     let hints: FilterHints;
     let system: boolean;
@@ -457,6 +477,10 @@ export class QueryController implements vscode.Disposable {
       this.collections.handle(request);
       return;
     }
+    if (this.keys.active) {
+      this.keys.handle(request);
+      return;
+    }
     const view = this.tableView;
     // Only the table view's own requests are handled here; export and copy go to ResultsExporter, save to
     // TableEditor. Anything else is ignored, so a new request type can't reload the page by accident.
@@ -528,6 +552,7 @@ export class QueryController implements vscode.Disposable {
     // The panel now shows query results, so page and sort requests no longer apply to a table or collection.
     this.tableView = undefined;
     this.collections.close();
+    this.keys.close();
     const token = this.panel.showLoading(title, sql, column);
     const startedAt = new Date();
     let results: StatementResult[];

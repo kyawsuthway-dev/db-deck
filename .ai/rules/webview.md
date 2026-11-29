@@ -23,6 +23,7 @@ Query results are untrusted: a cell can contain `<script>` or anything else.
 - The detail pane may indent JSON only by changing whitespace between tokens (`jsonText.ts`); never re-print values through `JSON.parse`. Copy always copies the value as stored (or as edited), never the indented form.
 - Server messages (`StatementResult.messages`, SQL Server PRINT) are shown as text above the result.
 - A MongoDB collection view sets `TableViewState.document`: the box is a Filter in mongosh syntax (parsed by the extension, `FilterHints.keywords` for its `$` operators) and Open Document asks for the selected row. Cells already hold mongosh notation; copy, CSV and JSON for documents are formatted in the extension from the documents it keeps (`CollectionSource`), never from the webview.
+- A Redis key view sets `TableViewState.keyView`: one page in Redis's order (no filter, pager, sort or Count), `edit.key` (field / member) fixed on existing rows and typed in new ones, `locked` cells (shown as hex or shortened) never edited, `newCells` labels for untouched new cells, and no NULL. The extension builds the changes from its own copy of the key's bytes, never from the webview's text alone.
 - Values cross the boundary as `Cell` (`string | null`) — already converted in the driver layer. The webview never changes how a value is displayed; client-side sorting may compare them as numbers, but always shows the original text.
 
 ## Build
