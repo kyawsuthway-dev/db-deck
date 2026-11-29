@@ -222,9 +222,14 @@ function build(msg: Init) {
   const ssl = selectField('ssl', 'Encryption', SSL_OPTIONS, { icon: 'lock', span: 3 });
   const target = selectField('target', 'Database is a', TARGET_OPTIONS, { icon: 'database', span: 3 });
   const privilege = selectField('privilege', 'Connect as', PRIVILEGE_OPTIONS, { icon: 'shield', span: 3 });
+  // MongoDB (KindInfo.mongo): SRV names, the database to sign in to, and a fixed list of connection-string options.
+  const srv = switchField('srv', 'DNS SRV name (mongodb+srv://)', 'The host is an SRV record (Atlas and similar); the servers and ports come from DNS.');
+  srv.row.classList.add('span-6');
+  const authSource = textField('authSource', 'Auth database', { icon: 'database', placeholder: 'admin', span: 3 });
+  const options = textField('options', 'Options', { icon: 'link', placeholder: 'replicaSet=rs0&directConnection=true', span: 6 });
   const tunnelNote = note('tunnel', 'SSH tunnel on: enter the host and port as seen from the SSH host (often localhost).');
   tunnelNote.classList.add('span-6');
-  server.append(urlField, divider, host.field, port.field, instance.field, signIn.field, user.field, password.field, database.field, ssl.field, target.field, privilege.field, tunnelNote);
+  server.append(urlField, divider, host.field, port.field, srv.row, instance.field, signIn.field, user.field, password.field, database.field, authSource.field, ssl.field, target.field, privilege.field, options.field, tunnelNote);
   tabs.panels.main.append(sqlite, server);
 
   // SSH tunnel.
@@ -276,6 +281,9 @@ function build(msg: Init) {
     signIn,
     target,
     privilege,
+    srv,
+    authSource,
+    options,
     user,
     port,
     readOnly,
@@ -339,7 +347,7 @@ function segmentedField(key: 'sshAuth' | 'scope', label: string, options: readon
 }
 
 /** A switch row bound to `values[key]`. */
-function switchField(key: 'sshEnabled' | 'readOnly', title: string, description: string) {
+function switchField(key: 'sshEnabled' | 'readOnly' | 'srv', title: string, description: string) {
   const sw = switchRow(
     `f-${key}`,
     title,
@@ -347,6 +355,8 @@ function switchField(key: 'sshEnabled' | 'readOnly', title: string, description:
     values[key],
     (checked) => {
       values[key] = checked;
+      // mongodb+srv servers (Atlas…) use TLS, as a pasted mongodb+srv:// URL sets it; Encryption can still be changed.
+      if (key === 'srv' && checked && values.ssl === 'off') setValue('ssl', 'require');
       update();
     },
     errorSpan(key),
@@ -382,8 +392,10 @@ function update(): void {
   for (const option of Array.from(select.options)) option.hidden = option.disabled = !k.signIns.includes(option.value as never);
   const withPassword = values.signIn === 'password';
   ui.user.field.hidden = ui.password.field.hidden = !withPassword;
-  // A named instance's port comes from SQL Browser.
-  ui.port.input.disabled = !!values.instance.trim() && k.instances;
+  // A named instance's port comes from SQL Browser; an SRV name's servers and ports from DNS.
+  ui.port.input.disabled = (!!values.instance.trim() && k.instances) || (k.mongo && values.srv);
+  ui.srv.row.hidden = ui.authSource.field.hidden = ui.options.field.hidden = !k.mongo;
+  ui.user.required.hidden = k.userOptional;
   const readOnlyNote = document.getElementById('d-f-readOnly');
   if (readOnlyNote) readOnlyNote.textContent = k.readOnlyNote ?? READ_ONLY_NOTE;
   const sshNote = document.getElementById('d-f-sshEnabled');
@@ -447,6 +459,11 @@ function changeKind(next: KindInfo): void {
   if (!next.sslModes.includes(values.ssl as never)) setValue('ssl', next.defaultSsl);
   if (values.privilege && !next.privileges.includes(values.privilege as never)) setValue('privilege', '');
   if (!next.sid) setValue('target', 'service');
+  if (!next.mongo) {
+    setValue('srv', false);
+    setValue('options', '');
+    setValue('authSource', '');
+  } else if (!values.authSource) setValue('authSource', 'admin');
   if (next.network && !values.host) setValue('host', 'localhost');
   values.kind = next.label;
   showErrors({});
@@ -469,7 +486,7 @@ function applyConnectionString(input: HTMLInputElement, hint: HTMLElement, expli
     return;
   }
   // Wait for a complete URL (or a SQL Server `Server=…;` string) while typing; Enter always tries.
-  if (!explicit && !/^[a-z]+:\/\/.+/i.test(text) && !/(^|;)\s*(server|data source)\s*=[^;]+;/i.test(text) && !/^\(\s*DESCRIPTION\s*=.*\)\s*$/is.test(text)) return;
+  if (!explicit && !/^[a-z][a-z+]*:\/\/.+/i.test(text) && !/(^|;)\s*(server|data source)\s*=[^;]+;/i.test(text) && !/^\(\s*DESCRIPTION\s*=.*\)\s*$/is.test(text)) return;
   const parsed = parseConnectionString(text);
   if (typeof parsed === 'string') {
     if (explicit) {
@@ -498,9 +515,14 @@ function applyConnectionString(input: HTMLInputElement, hint: HTMLElement, expli
   setValue('instance', parsed.instance ?? '');
   if (target.sid) setValue('target', parsed.sid ? 'sid' : 'service');
   if (parsed.signIn && target.signIns.includes(parsed.signIn)) setValue('signIn', parsed.signIn);
+  if (target.mongo) {
+    setValue('srv', !!parsed.srv);
+    setValue('authSource', parsed.authSource ?? 'admin');
+    setValue('options', parsed.options ?? '');
+  }
   // The URL may hold a password: clear it once the fields have it.
   input.value = '';
-  hint.textContent = parsed.password ? 'Filled in, including the password.' : 'Filled in.';
+  hint.textContent = `${parsed.password ? 'Filled in, including the password.' : 'Filled in.'}${parsed.dropped ? ` Left out: ${parsed.dropped.join('; ')}.` : ''}`;
   hint.className = 'hint ok-text';
   update();
 }

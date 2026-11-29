@@ -22,6 +22,7 @@ Query results are untrusted: a cell can contain `<script>` or anything else.
 - The table-edit save confirmation is rendered in the webview, so the strict CSP and `textContent`-only rules are what keep that confirmation trustworthy. Never relax them.
 - The detail pane may indent JSON only by changing whitespace between tokens (`jsonText.ts`); never re-print values through `JSON.parse`. Copy always copies the value as stored (or as edited), never the indented form.
 - Server messages (`StatementResult.messages`, SQL Server PRINT) are shown as text above the result.
+- A MongoDB collection view sets `TableViewState.document`: the box is a Filter in mongosh syntax (parsed by the extension, `FilterHints.keywords` for its `$` operators) and Open Document asks for the selected row. Cells already hold mongosh notation; copy, CSV and JSON for documents are formatted in the extension from the documents it keeps (`CollectionSource`), never from the webview.
 - Values cross the boundary as `Cell` (`string | null`) — already converted in the driver layer. The webview never changes how a value is displayed; client-side sorting may compare them as numbers, but always shows the original text.
 
 ## Build

@@ -5,6 +5,7 @@ import { typeLabel } from '../drivers';
 import { isBinaryType } from '../export/formats';
 import type { ColumnInfo, Driver, FilterHints, RunOptions, SortKey, StatementResult, TableInfo } from '../types';
 import type { ResultsPanel, ResultsRequest, TableViewState } from '../views/ResultsPanel';
+import { CollectionViews, type CollectionSource } from '../document/collectionView';
 import { splitSql, splitSqlRanges, statementAt, stripLeadingComments } from './splitSql';
 
 const FILE_CONNECTIONS_KEY = 'dbDeck.documentConnections';
@@ -106,6 +107,9 @@ export class QueryController implements vscode.Disposable {
   /** Other ways a document is linked to a connection (saved queries: their folder). */
   private readonly linkResolvers = new Set<(uri: vscode.Uri) => string | undefined>();
 
+  /** MongoDB collections in the Results panel (one view at a time, like tables). */
+  readonly collections: CollectionViews;
+
   /** An editor was linked to a (different) connection. */
   readonly onDidChangeConnection = this.connectionChanged.event;
   /** A run included CREATE / ALTER / DROP / RENAME, so cached tables and columns may be out of date. */
@@ -118,6 +122,17 @@ export class QueryController implements vscode.Disposable {
     private readonly manager: ConnectionManager,
     private readonly panel: ResultsPanel,
   ) {
+    this.collections = new CollectionViews(
+      context,
+      manager,
+      panel,
+      (info, work, showWaiting) => this.inTurn(info, work, showWaiting),
+      async () => {
+        if (!(await this.confirmDiscard())) return false;
+        this.tableView = undefined;
+        return true;
+      },
+    );
     this.statusItem.command = 'dbDeck.selectConnection';
     this.statusItem.tooltip = 'Connection used by Run Query (click to change)';
     this.disposables.push(
@@ -129,6 +144,7 @@ export class QueryController implements vscode.Disposable {
       manager.onDidChange(() => this.updateStatus()),
       vscode.workspace.onDidCloseTextDocument((doc) => this.untitled.delete(doc.uri.toString())),
       panel.onDidRequest((request) => this.onPanelRequest(request)),
+      this.collections,
     );
     this.updateStatus();
   }
@@ -259,6 +275,7 @@ export class QueryController implements vscode.Disposable {
   /** Opens a table view at its first page, ordered by primary key when there is one. */
   async previewTable(connectionId: string, table: TableInfo, label: string): Promise<void> {
     if (!(await this.confirmDiscard())) return;
+    this.collections.close();
     let columns: ColumnInfo[];
     let hints: FilterHints;
     let system: boolean;
@@ -307,6 +324,11 @@ export class QueryController implements vscode.Disposable {
       system: view.system,
       fixed: view.fixed,
     };
+  }
+
+  /** The MongoDB collection on screen, for export and copy. */
+  currentCollection(): CollectionSource | undefined {
+    return this.collections.source();
   }
 
   /** Reloads the open table page, keeping its filter, sort and offset (after saving edits). */
@@ -386,6 +408,10 @@ export class QueryController implements vscode.Disposable {
       this.runs.find((r) => r.token === this.panel.currentToken())?.controller.abort();
       return;
     }
+    if (this.collections.active) {
+      this.collections.handle(request);
+      return;
+    }
     const view = this.tableView;
     // Only the table view's own requests are handled here; export and copy go to ResultsExporter, save to
     // TableEditor. Anything else is ignored, so a new request type can't reload the page by accident.
@@ -454,8 +480,9 @@ export class QueryController implements vscode.Disposable {
   }
 
   private async execute(connectionId: string, sql: string, title: string, column: vscode.ViewColumn) {
-    // The panel now shows query results, so page and sort requests no longer apply to a table.
+    // The panel now shows query results, so page and sort requests no longer apply to a table or collection.
     this.tableView = undefined;
+    this.collections.close();
     const token = this.panel.showLoading(title, sql, column);
     const startedAt = new Date();
     let results: StatementResult[];

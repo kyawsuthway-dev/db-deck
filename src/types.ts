@@ -40,6 +40,12 @@ export interface ConnectionConfig {
   privilege?: OraclePrivilege;
   /** Oracle: `database` is a SID rather than a service name (older or single-instance setups). */
   sid?: boolean;
+  /** MongoDB: `host` is a DNS SRV name (`mongodb+srv://`), so there's no port. */
+  srv?: boolean;
+  /** MongoDB: the database the user signs in to (default `admin`). */
+  authSource?: string;
+  /** MongoDB: more connection-string options (`replicaSet=rs0&…`), from a fixed list (document/options.ts). */
+  options?: string;
   /** Reach the database through an SSH host (servers only). Its password or key passphrase is in SecretStorage. */
   ssh?: SshConfig;
   /** One level of grouping in the Connections view. */
@@ -94,6 +100,57 @@ export interface DbObject {
   id?: string;
   /** Shown next to the name: a function's arguments, a trigger's timing, "materialized". */
   detail?: string;
+}
+
+/** A MongoDB database as the Connections tree lists it. */
+export interface DocumentDatabase {
+  name: string;
+  /** `admin`, `local`, `config`: listed last. */
+  system: boolean;
+}
+
+/** A collection or view in a MongoDB database. */
+export interface CollectionInfo {
+  name: string;
+  kind: 'collection' | 'view';
+  /** `system.*` collections, listed last. */
+  system: boolean;
+}
+
+/** An index of a MongoDB collection, for the tree. */
+export interface DocumentIndex {
+  name: string;
+  /** The key document in mongosh notation (`{ customer_id: 1, status: 1 }`). */
+  keys: string;
+  /** Unique, sparse, TTL, partial… as a short text. */
+  detail?: string;
+}
+
+/** One page of a collection view. */
+export interface DocumentQuery {
+  /** The Filter box's text (mongosh syntax, parsed by `parseFilter`); empty or undefined: every document. */
+  filter?: string;
+  /** A top-level field; `_id` breaks ties, and is the order when there's no sort. */
+  sort?: SortKey;
+  skip: number;
+  limit: number;
+}
+
+/** A MongoDB database's driver (`DbKind.family` 'document'). Read-only for now (phase 2 of the MongoDB plan). */
+export interface DocumentDriver extends DatabaseDriver {
+  /** Databases the user may see; system ones flagged. */
+  listDatabases(): Promise<DocumentDatabase[]>;
+  listCollections(database: string): Promise<CollectionInfo[]>;
+  listIndexes(database: string, collection: string): Promise<DocumentIndex[]>;
+  /**
+   * One page of documents, values as the BSON library's classes (exact types; `document/values.ts` prints them).
+   * Cancel and the timeout stop the query on the server (`killOp`) and throw "Cancelled." / the timeout message.
+   */
+  find(database: string, collection: string, query: DocumentQuery, options?: RunOptions): Promise<Record<string, unknown>[]>;
+  /** Documents matching the filter (countDocuments), as text. */
+  count(database: string, collection: string, filter?: string): Promise<string>;
+  /** The database the connection names (its default), or '' when it has none. */
+  defaultDatabase(): string;
 }
 
 /** A schema (PostgreSQL) or database (MySQL) as the Connections tree lists it. */
@@ -191,6 +248,8 @@ export interface FilterHints {
   /** `insert` is the name as it should be typed in this database (quoted only when needed). */
   columns: { name: string; type: string; insert: string }[];
   operators: FilterOperator[];
+  /** Words suggested while typing, instead of SQL's AND / OR / NOT (MongoDB: its query operators). */
+  keywords?: string[];
 }
 
 /** A column and a value. Changes use arrays of these, not objects, so any column name (even `__proto__`) is safe. */

@@ -49,6 +49,7 @@ const LIBRARY_BUNDLES = {
   // node-oracledb's Thin mode; its Thick-mode binaries (build/Release/*.node) are only required by
   // initOracleClient(), through computed paths, so nothing native is bundled or loaded.
   './oracleLib': ['oracle', 'src/drivers/oracleLib.ts'],
+  './mongodbLib': ['mongodb', 'src/drivers/mongodbLib.ts'],
 };
 
 /** In the extension bundle, `import('pg')` becomes `require('./pg.js')` of the separate file (and so on). */
@@ -73,7 +74,13 @@ const shared = {
 // pg-native is an optional native addon pg only loads if asked; cloudflare:sockets is for Workers only.
 // ssh2 tries its optional native crypto (sshcrypto.node) and cpu-features inside try/catch: left out of the
 // bundle, those requires fail and ssh2 uses its pure-JavaScript crypto, on every platform (core.md rule 1).
-const NODE_EXTERNALS = ['vscode', 'pg-native', 'cloudflare:sockets', 'cpu-features', '*.node'];
+/**
+ * Never bundled. The MongoDB driver requires its optional add-ons only when their feature is used (Kerberos, AWS /
+ * GCP sign-in, snappy / zstd compression, client-side encryption, SOCKS): they're native or large and left out, so
+ * those features say the module is missing (phase-2 plan, M1).
+ */
+const MONGODB_OPTIONAL = ['kerberos', 'snappy', '@mongodb-js/zstd', 'mongodb-client-encryption', '@aws-sdk/credential-providers', 'gcp-metadata', 'socks'];
+const NODE_EXTERNALS = ['vscode', 'pg-native', 'cloudflare:sockets', 'cpu-features', '*.node', ...MONGODB_OPTIONAL];
 
 // The extension itself, run by VS Code's Node.
 const extension = await esbuild.context({

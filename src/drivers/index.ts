@@ -1,4 +1,5 @@
 import type { ConnectionConfig, DatabaseDriver, DbType, Driver, OraclePrivilege, SignIn, SqlDbType, SslMode, StreamOpener } from '../types';
+import { MongoDriver } from './mongodb';
 import { MysqlDriver } from './mysql';
 import { OracleDriver } from './oracle';
 import { PostgresDriver } from './postgres';
@@ -46,7 +47,8 @@ export function createDriver(
   accessToken?: () => Promise<string>,
 ): DatabaseDriver {
   if (isSqlConnection(config)) return createSqlDriver(config, password, opener, accessToken);
-  // MongoDB and Redis are still hidden kinds (Extension Development Host only) until their drivers exist.
+  if (config.type === 'mongodb') return new MongoDriver(config, password, opener);
+  // Redis is still a hidden kind (Extension Development Host only) until its driver exists.
   throw new Error(`${typeLabel(config.type)} connections can’t be opened yet.`);
 }
 
@@ -118,6 +120,10 @@ export interface DbKind {
    * form says so instead of "no local port opened".
    */
   sshLocalPort?: boolean;
+  /** The server may run without sign-in (MongoDB, Redis), so the form doesn't require a user. */
+  userOptional?: boolean;
+  /** MongoDB's connection fields: SRV, Auth database, and the Options field (shared/mongoOptions.ts). */
+  mongoFields?: boolean;
   /**
    * Not offered yet (connection form, .env and compose detection) while it's being built; shown only in the
    * Extension Development Host (F5). Used for SQL Server and Azure SQL during phase 14a, Oracle during phase 14b.
@@ -267,8 +273,20 @@ export const DB_KINDS: DbKind[] = [
     type: 'mongodb',
     defaultPort: 27017,
     logo: 'mongodb',
-    urlExample: 'mongodb://user@host:27017/database',
+    // mongodb/laravel-mongodb's driver name.
+    laravel: ['mongodb'],
+    docker: {
+      // The official image: a root user in admin when both variables are set, else no sign-in.
+      images: ['mongo', 'mongodb/mongodb-community-server', 'mongodb/mongodb-enterprise-server'],
+      logins: [{ userVar: 'MONGO_INITDB_ROOT_USERNAME', passwordVar: 'MONGO_INITDB_ROOT_PASSWORD' }],
+      databaseVars: ['MONGO_INITDB_DATABASE'],
+    },
+    urlExample: 'mongodb://user@host:27017/database  or  mongodb+srv://user@cluster.example.net',
     sshLocalPort: true,
+    userOptional: true,
+    mongoFields: true,
+    // No read-only session in MongoDB: until editing exists (phase 3) nothing writes; then DB Deck refuses writes.
+    readOnlyNote: 'MongoDB has no read-only session, so DB Deck itself refuses anything that writes on this connection. A guard against mistakes, not a security boundary: for a real guarantee, sign in as a user with the read role.',
     hidden: true,
   },
   {
@@ -278,6 +296,7 @@ export const DB_KINDS: DbKind[] = [
     logo: 'redis',
     urlExample: 'redis://user@host:6379/0',
     sshLocalPort: true,
+    userOptional: true,
     hidden: true,
   },
 ];

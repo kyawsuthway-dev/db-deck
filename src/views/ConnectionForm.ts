@@ -73,6 +73,8 @@ function kinds(): KindInfo[] {
     sid: !!k.sid,
     privileges: k.privileges ?? [],
     sshLocalPort: !!k.sshLocalPort,
+    userOptional: !!k.userOptional,
+    mongo: !!k.mongoFields,
   }));
 }
 

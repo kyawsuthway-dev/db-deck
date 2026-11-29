@@ -11,6 +11,7 @@ import { offerHiddenKinds } from './drivers';
 import { SqlEditor } from './query/sqlEditor';
 import { SavedQueries } from './saved/savedQueries';
 import { ConnectionFolderNode, ConnectionNode, ConnectionsTree, DatabaseNode, EnvGroupNode, FolderNode, SchemaNode, ObjectNode, TableNode, tableLabel, type TreeNode } from './tree/ConnectionsTree';
+import { CollectionNode } from './tree/documentTree';
 import { ObjectCommands } from './tree/objectCommands';
 import { HistoryNode, HistoryTree } from './tree/HistoryTree';
 import { SavedQueriesTree, SavedQueryNode } from './tree/SavedQueriesTree';
@@ -226,6 +227,11 @@ export function activate(context: vscode.ExtensionContext) {
     command('runQuery', () => queries.runActiveEditor()),
     command('runAll', () => queries.runAll()),
     command('cancelRunningQuery', () => queries.cancelRunningQuery()),
+    command('previewCollection', (node?: CollectionNode) => {
+      if (!(node instanceof CollectionNode)) return;
+      return queries.collections.open(node.connectionId, node.database, node.info.name, node.info.kind === 'view', node.system);
+    }),
+    command('openDocument', () => panel.requestDocument()),
     // ▶ Run CodeLens: the document and the statement's offset (see SqlEditor).
     command('runStatement', (uri?: unknown, offset?: unknown) => queries.runStatementAt(uri, offset)),
     // Quick tools.

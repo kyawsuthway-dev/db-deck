@@ -73,6 +73,9 @@ window.addEventListener('message', (event: MessageEvent<ResultsMessage | Results
     case 'copyRequest':
       copySelection(msg.format);
       return;
+    case 'documentRequest':
+      requestDocument();
+      return;
     case 'edit':
       runEditCommand(msg.command);
       return;
@@ -256,14 +259,15 @@ const dirty = () => pendingCount(pending) > 0;
  */
 function renderFilterBar(table: TableViewState): HTMLElement {
   const bar = el('div', 'filter-bar');
-  const label = el('label', 'filter-label', 'WHERE');
+  // A MongoDB collection's box is a Filter in mongosh syntax (`table.document`), parsed by the extension.
+  const label = el('label', 'filter-label', table.document ? 'Filter' : 'WHERE');
   const input = el('input', 'filter-input');
   input.type = 'text';
   input.id = 'filter-where';
   input.spellcheck = false;
   input.autocomplete = 'off';
   input.maxLength = 10_000;
-  input.placeholder = "e.g. id > 10 AND status = 'paid' (Enter to apply)";
+  input.placeholder = table.document ? `e.g. ${table.document.placeholder} (Enter to apply)` : "e.g. id > 10 AND status = 'paid' (Enter to apply)";
   input.value = draftWhere ?? table.where ?? '';
   label.htmlFor = input.id;
 
@@ -342,14 +346,20 @@ function renderPager(result: StatementResult, table: TableViewState): HTMLElemen
   const range = el(
     'span',
     'range',
-    shown ? `Rows ${(table.offset + 1).toLocaleString()}–${(table.offset + shown).toLocaleString()}${of}` : `${empty}${of}`,
+    shown ? `${table.document ? 'Documents' : 'Rows'} ${(table.offset + 1).toLocaleString()}–${(table.offset + shown).toLocaleString()}${of}` : `${empty}${of}`,
   );
   const count = button(counting ? 'Counting…' : table.total !== undefined ? 'Recount' : 'Count', counting || !!result.error, () => {
     counting = true;
     rerender();
     vscode.postMessage({ type: 'count' });
   });
-  count.title = table.where ? 'Count the rows matching the WHERE filter (SELECT COUNT(*))' : 'Count all rows (SELECT COUNT(*))';
+  count.title = table.document
+    ? table.where
+      ? 'Count the documents matching the filter (countDocuments)'
+      : 'Count all documents (countDocuments)'
+    : table.where
+      ? 'Count the rows matching the WHERE filter (SELECT COUNT(*))'
+      : 'Count all rows (SELECT COUNT(*))';
   pager.append(prev, range, next, count);
   if (!table.sort && !table.orderedByKey) {
     pager.append(el('span', 'note', 'No primary key: rows may move between pages. Sort by a column for a stable order.'));
@@ -549,7 +559,9 @@ function valueCell(value: Cell): HTMLTableCellElement {
 function attachSelection(wrap: HTMLElement, body: HTMLTableSectionElement, index: number, columnCount: number, editable: boolean): void {
   wrap.tabIndex = 0;
   wrap.dataset.index = String(index);
-  wrap.dataset.vscodeContext = JSON.stringify({ webviewSection: 'grid', dbDeckEditable: editable, preventDefaultContextMenuItems: true });
+  // dbDeckDocument: a MongoDB collection view's grid offers Open Document.
+  const isDocument = !!current?.table?.document && index === 0;
+  wrap.dataset.vscodeContext = JSON.stringify({ webviewSection: 'grid', dbDeckEditable: editable, dbDeckDocument: isDocument, preventDefaultContextMenuItems: true });
   wrap.setAttribute(
     'aria-label',
     editable ? 'Results grid. Enter or F2 edits a cell, Ctrl+A selects all, Ctrl+C copies.' : 'Results grid. Ctrl+A selects all, Ctrl+C copies.',
@@ -760,6 +772,15 @@ function paintRows(body: HTMLTableSectionElement, old: CellRange | undefined, no
     for (let c = 1; c < cells.length; c++) cells[c].classList.toggle('selected', inRange(now, r, c - 1));
     cells[0].classList.toggle('selected-row', !!now && r >= now.top && r <= now.bottom);
   }
+}
+
+/** Open Document: the selected row's original index; the extension opens that document. */
+function requestDocument(): void {
+  const sel = selection;
+  const order = sel && orders.get(sel.index);
+  if (!sel || !order || !current?.table?.document || sel.index !== 0) return;
+  const row = order[sel.focus.row];
+  if (row !== undefined) vscode.postMessage({ type: 'openDocument', row });
 }
 
 function copySelection(format: CopyFormat): void {

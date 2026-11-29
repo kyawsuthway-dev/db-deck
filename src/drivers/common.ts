@@ -42,6 +42,11 @@ export interface RunControl extends RunOptions {
 export const CANCELLED = 'Cancelled.';
 const TIMEOUT_SETTING = 'dbDeck.query.timeoutSeconds';
 
+/** What a statement stopped by the timeout shows (every database the same). */
+export function cancelledAfter(timeoutMs: number): string {
+  return `Cancelled after ${timeoutMs / 1000} s (${TIMEOUT_SETTING}).`;
+}
+
 /**
  * Runs statements in order, stopping at the first error. With `run`, a Cancel (`signal`) or the per-statement timeout
  * asks the database to stop the statement in flight, and nothing after it runs. A statement shows "Cancelled." only
@@ -84,7 +89,7 @@ export async function runEach(
     run?.signal?.addEventListener('abort', onAbort, { once: true });
     const timeoutMs = run?.timeoutMs ?? 0;
     const timer = timeoutMs > 0 ? setTimeout(() => request('timeout'), timeoutMs) : undefined;
-    const stopped = () => (requested === 'timeout' ? `Cancelled after ${timeoutMs / 1000} s (${TIMEOUT_SETTING}).` : CANCELLED);
+    const stopped = () => (requested === 'timeout' ? cancelledAfter(timeoutMs) : CANCELLED);
     try {
       const raw = await exec(sql);
       // SQLite runs a statement without yielding, so its timer can only be checked afterwards.

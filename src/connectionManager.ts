@@ -1,9 +1,9 @@
 import * as vscode from 'vscode';
-import { createDriver, isSqlConnection, typeLabel, USES_NETWORK, type SqlConnectionConfig } from './drivers';
+import { createDriver, DB_FAMILY, isSqlConnection, typeLabel, USES_NETWORK, type SqlConnectionConfig } from './drivers';
 import { errorMessage } from './drivers/common';
 import type { EnvConnections } from './env/envConnections';
 import { SshTunnel } from './ssh/sshTunnel';
-import type { ConnectionConfig, ConnectionScope, DatabaseDriver, Driver, StreamOpener } from './types';
+import type { ConnectionConfig, ConnectionScope, DatabaseDriver, DocumentDriver, Driver, StreamOpener } from './types';
 
 const CONNECTIONS_KEY = 'dbDeck.connections';
 /** Connections saved for this workspace only: private VS Code storage, never a file in the project. */
@@ -188,6 +188,13 @@ export class ConnectionManager implements vscode.Disposable {
     return (await this.openDriver(id)) as Driver;
   }
 
+  /** A connected MongoDB driver (`DbKind.family` 'document'); other connections are refused. */
+  async getDocumentDriver(id: string): Promise<DocumentDriver> {
+    const config = this.get(id);
+    if (config && DB_FAMILY[config.type] !== 'document') throw new Error(`This is for MongoDB connections, not ${typeLabel(config.type)}.`);
+    return (await this.openDriver(id)) as DocumentDriver;
+  }
+
   /** A connected driver of any family, connecting first if needed. Concurrent callers share one attempt. */
   openDriver(id: string): Promise<DatabaseDriver> {
     let pending = this.drivers.get(id);
@@ -231,8 +238,9 @@ export class ConnectionManager implements vscode.Disposable {
     const driver = createDriver(config, secrets.password, tunnel && opener(tunnel), entraToken(config));
     try {
       await driver.connect();
-      // A SQL connection also proves it can read the catalog.
+      // A SQL connection also proves it can read the catalog; a MongoDB one that it can list databases.
       if (isSqlConnection(config)) await (driver as Driver).listTables();
+      else if (DB_FAMILY[config.type] === 'document') await (driver as DocumentDriver).listDatabases();
     } finally {
       await driver.close().catch(() => undefined);
       tunnel?.close();

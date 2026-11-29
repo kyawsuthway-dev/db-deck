@@ -44,6 +44,11 @@ tasks:
         cmds:
             - docker compose --profile oracle up -d oracle
 
+    up:mongo:
+        desc: Start the MongoDB test database too (opt-in, a one-member replica set)
+        cmds:
+            - docker compose --profile mongo up -d mongo
+
     down:
         desc: Stop all containers (database volumes are kept)
         cmds:
@@ -131,6 +136,12 @@ tasks:
         interactive: true
         cmds:
             - docker compose exec oracle sqlplus sample/sample@localhost/FREEPDB1
+
+    mongosh:
+        desc: Open mongosh on the MongoDB test database as root, in sample (start it with task up:mongo)
+        interactive: true
+        cmds:
+            - docker compose exec mongo mongosh -u root -p DbDeck-mongo-2026 --authenticationDatabase admin sample
 
     db:reset:
         desc: Delete the test database volumes and reseed them from docker/seed/

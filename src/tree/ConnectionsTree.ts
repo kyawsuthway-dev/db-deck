@@ -4,6 +4,7 @@ import { errorMessage } from '../drivers/common';
 import { DATABASE_SCOPE, DB_FAMILY, isSqlConnection, TREE_LAYOUT, typeLabel } from '../drivers';
 import { logoForType, logoUris } from '../logos';
 import { treeIcon } from '../treeIcons';
+import { documentChildren, documentDatabases, documentItem, type DocumentTreeNode } from './documentTree';
 import type { ColumnInfo, ConnectionConfig, DbObject, ObjectKind, SchemaEntry, TableInfo } from '../types';
 
 /** Every node knows its parent, so `TreeView.reveal` (Find Object…) can walk up from it. */
@@ -155,7 +156,19 @@ class MessageNode implements Base {
   ) {}
 }
 
-export type TreeNode = ConnectionFolderNode | EnvGroupNode | ConnectionNode | DatabaseNode | SchemasNode | SchemaNode | FolderNode | TableNode | ObjectNode | ColumnNode | MessageNode;
+export type TreeNode =
+  | ConnectionFolderNode
+  | EnvGroupNode
+  | ConnectionNode
+  | DatabaseNode
+  | SchemasNode
+  | SchemaNode
+  | FolderNode
+  | TableNode
+  | ObjectNode
+  | ColumnNode
+  | MessageNode
+  | DocumentTreeNode;
 
 export function tableLabel(table: { name: string; schema?: string }): string {
   return table.schema ? `${table.schema}.${table.name}` : table.name;
@@ -318,6 +331,11 @@ export class ConnectionsTree implements vscode.TreeDataProvider<TreeNode> {
         item.contextValue = 'column';
         return withId(item, node);
       }
+      case 'mongoDatabase':
+      case 'collectionFolder':
+      case 'collection':
+      case 'documentIndex':
+        return documentItem(this.extensionUri, node);
       case 'message': {
         const item = new vscode.TreeItem(node.message, C.None);
         item.tooltip = node.detail;
@@ -348,7 +366,8 @@ export class ConnectionsTree implements vscode.TreeDataProvider<TreeNode> {
       switch (node.kind) {
         case 'connection': {
           const c = node.config;
-          // MongoDB and Redis get their own tree in their phases; their drivers don't exist yet.
+          if (DB_FAMILY[c.type] === 'document') return await documentDatabases(this.manager, c.id, node);
+          // Redis gets its own tree in its phase; its driver doesn't exist yet.
           if (!isSqlConnection(c)) return [new MessageNode(`Browsing ${typeLabel(c.type)} isn’t available yet.`, '', `${node.treeId}/unavailable`, node)];
           // Connects here for every layout, so the green dot shows as soon as the connection is expanded.
           const driver = await this.manager.getDriver(c.id);
@@ -396,6 +415,11 @@ export class ConnectionsTree implements vscode.TreeDataProvider<TreeNode> {
           if (triggers.length) children.push(new FolderNode(node.connectionId, 'Triggers', triggers, `${node.treeId}/:triggers`, node));
           return children;
         }
+        case 'mongoDatabase':
+        case 'collectionFolder':
+        case 'collection':
+        case 'documentIndex':
+          return await documentChildren(this.manager, node);
         default:
           return [];
       }

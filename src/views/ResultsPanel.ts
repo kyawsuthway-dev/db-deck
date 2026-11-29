@@ -22,6 +22,8 @@ export interface TableViewState {
   types: Record<string, string>;
   /** Rows matching the filter, after the user clicked Count (as text, so huge counts stay exact). */
   total?: string;
+  /** A MongoDB collection: the box is a Filter (mongosh syntax, not SQL) and rows are documents (Open Document). */
+  document?: { placeholder: string };
 }
 
 /** Grid actions from VS Code's context menu, carried out by the webview on its selection. */
@@ -52,7 +54,9 @@ export type ResultsCommand =
   /** Hide the column whose header was right-clicked (VS Code's context menu). */
   | { type: 'hideColumn' }
   /** The table view's state changed without new rows (a count arrived); the grid keeps its selection. */
-  | { type: 'tableState'; table: TableViewState };
+  | { type: 'tableState'; table: TableViewState }
+  /** Open Document from the grid's context menu: the webview answers with the selected row (`openDocument`). */
+  | { type: 'documentRequest' };
 
 /** Messages the webview sends back. Treat them as untrusted input. */
 export type ResultsRequest =
@@ -77,9 +81,11 @@ export type ResultsRequest =
   | { type: 'applySave'; token: string }
   | { type: 'cancelSave'; token: string }
   /** Cancel the run on screen (Running… or the table view's busy state). The extension cancels only that run. */
-  | { type: 'cancel' };
+  | { type: 'cancel' }
+  /** The document of this row (original index) of a MongoDB collection view, for Open Document. */
+  | { type: 'openDocument'; row: number };
 
-const REQUEST_TYPES = new Set(['page', 'sort', 'filter', 'export', 'copy', 'pending', 'save', 'applySave', 'cancelSave', 'hideColumns', 'count', 'copyValue', 'cancel']);
+const REQUEST_TYPES = new Set(['page', 'sort', 'filter', 'export', 'copy', 'pending', 'save', 'applySave', 'cancelSave', 'hideColumns', 'count', 'copyValue', 'cancel', 'openDocument']);
 
 /** One reusable "Results" editor tab showing the latest run. */
 export class ResultsPanel implements vscode.Disposable {
@@ -143,6 +149,11 @@ export class ResultsPanel implements vscode.Disposable {
 
   closeConfirm(): void {
     this.command({ type: 'closeConfirm' });
+  }
+
+  /** Open Document from the grid's context menu: the webview knows which row is selected. */
+  requestDocument(): void {
+    this.command({ type: 'documentRequest' });
   }
 
   /** Hide Column from the header's context menu: the webview knows which header was right-clicked. */
