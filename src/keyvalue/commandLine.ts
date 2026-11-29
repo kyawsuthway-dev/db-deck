@@ -1,4 +1,4 @@
-// The Redis command editor's language (phase 4, decisions R7–R11): one command per line, quoted as redis-cli quotes
+// The Redis command editor's language: one command per line, quoted as redis-cli quotes
 // (double quotes with \n \t \xHH … escapes, single quotes literal), `//` comment lines. Pure: no library, no
 // `vscode`; command flags come from the caller (ioredis's table), so this file stays testable in plain Node.
 
@@ -117,7 +117,7 @@ export function commandName(args: Uint8Array[]): { name: string; sub?: string } 
 /** Command flags (`readonly`, `blocking`, …) by command name; undefined for a command the library doesn't know. */
 export type FlagLookup = (name: string) => string[] | undefined;
 
-/** Why the editor won't send this command at all (decision R8), or undefined. */
+/** Why the editor won't send this command at all, or undefined. */
 export function refusedCommand(args: Uint8Array[], flags: FlagLookup): string | undefined {
   const { name } = commandName(args);
   if (name === 'SELECT') return 'SELECT would change the database the tree also uses: set the Database index in the connection instead.';
@@ -142,7 +142,7 @@ const READING = new Set([
   'JSON.ARRINDEX',
 ]);
 
-/** Whether a read-only connection may run it (decision R10): flagged `readonly`, or on the reading list. */
+/** Whether a read-only connection may run it: flagged `readonly`, or on the reading list. */
 export function readingCommand(args: Uint8Array[], flags: FlagLookup): boolean {
   const { name, sub } = commandName(args);
   if (READING.has(sub ? `${name} ${sub}` : name) || READING.has(name)) return true;
@@ -150,7 +150,7 @@ export function readingCommand(args: Uint8Array[], flags: FlagLookup): boolean {
   return (flags(name) ?? []).includes('readonly');
 }
 
-/** What a dangerous command does, for the confirmation before it's sent (decision R11); undefined when it isn't. */
+/** What a dangerous command does, for the confirmation before it's sent; undefined when it isn't. */
 export function dangerousCommand(args: Uint8Array[]): string | undefined {
   const { name, sub } = commandName(args);
   switch (sub ? `${name} ${sub}` : name) {

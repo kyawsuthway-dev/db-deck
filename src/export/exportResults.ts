@@ -131,7 +131,7 @@ export class ResultsExporter implements vscode.Disposable {
   }
 
   /**
-   * A MongoDB collection: CSV with strings bare (decision M2a) or JSON as canonical Extended JSON documents with the
+   * A MongoDB collection: CSV with strings bare or JSON as canonical Extended JSON documents with the
    * visible fields (exact types, `mongoimport` reads it); the current page or every matching document.
    */
   private async exportCollection(request: Extract<ResultsRequest, { type: 'export' }>, result: StatementResult, source: CollectionSource): Promise<void> {
@@ -278,7 +278,7 @@ export class ResultsExporter implements vscode.Disposable {
     if (!indexes || !request.rows.every(validRow)) return;
 
     const columns = indexes.map((i) => result.columns[i]);
-    // A MongoDB collection copies strings bare (decision M2a), and Copy as JSON gives Extended JSON documents.
+    // A MongoDB collection copies strings bare, and Copy as JSON gives Extended JSON documents.
     const collection = request.index === 0 && this.panel.lastResults()?.table?.document ? this.queries.currentCollection() : undefined;
     const source = collection && collection.plain.length === result.rows.length ? collection.plain : result.rows;
     const rows = pickColumns(request.rows.map((r) => source[r]), indexes);

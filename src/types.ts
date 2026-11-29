@@ -211,14 +211,14 @@ export interface KeyContent {
   /** Fewer rows than `length` are shown. */
   truncated: boolean;
   /**
-   * The exact bytes behind each cell (same shape as `rows`), for edits (phase 5): undefined where the cell isn't a
+   * The exact bytes behind each cell (same shape as `rows`), for edits: undefined where the cell isn't a
    * stored value (a list's index) or was shortened (over 1 MB), so it can't be written back or matched.
    */
   raw?: (Uint8Array | undefined)[][];
 }
 
 /**
- * One change to a Redis key's value (phase 5, decisions K2–K4), with the bytes it was read as: the driver writes
+ * One change to a Redis key's value, with the bytes it was read as: the driver writes
  * only if every original still matches (WATCH, then MULTI / EXEC).
  */
 export type KeyChange =
@@ -251,7 +251,7 @@ export interface KeyValueDriver extends DatabaseDriver, ServerTools {
   listDatabases(all: boolean): Promise<KeyDatabase[]>;
   /** One SCAN step (`cursor` '0' starts; the returned '0' means done), with each key's type and TTL. */
   scanKeys(database: number, pattern: string, cursor: string, count: number): Promise<{ cursor: string; keys: KeyEntry[] }>;
-  /** A key's value by its type, read only (decisions R5–R6). */
+  /** A key's value by its type, read only. */
   readKey(database: number, key: Uint8Array): Promise<KeyContent>;
   /**
    * Writes the changes to one key in one MULTI / EXEC, on a short-lived client, after WATCH and re-reading every
@@ -548,7 +548,7 @@ export interface DatabaseDriver {
 }
 
 /**
- * Explain and the Server panel, for every family that has them (decision P12): the panels take these through
+ * Explain and the Server panel, for every family that has them: the panels take these through
  * `ConnectionManager.getTools`, so they never check a database's family.
  */
 export interface ServerTools {

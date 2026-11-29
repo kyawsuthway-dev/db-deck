@@ -1,4 +1,4 @@
-// The Connections tree under a MongoDB connection (decision M8): databases → Collections / Views → collection →
+// The Connections tree under a MongoDB connection: databases → Collections / Views → collection →
 // its indexes. The nodes and their tree items live here so ConnectionsTree stays the SQL tree plus a dispatch.
 import * as vscode from 'vscode';
 import type { ConnectionManager } from '../connectionManager';

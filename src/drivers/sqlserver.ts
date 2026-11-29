@@ -469,7 +469,7 @@ export class SqlServerDriver implements Driver {
   /**
    * Import CSV through `importRowsWith` on its own connection: parameters (at most 2,100 per request), a
    * SAVE TRANSACTION per batch. XACT_ABORT stays off so a failing row leaves the transaction usable for the
-   * row-by-row retry. Mapping a CSV column to the IDENTITY column inserts its values (IDENTITY_INSERT, decision A).
+   * row-by-row retry. Mapping a CSV column to the IDENTITY column inserts its values (IDENTITY_INSERT).
    */
   async importRows(table: TableInfo, columns: string[], rows: AsyncIterable<ImportRow>, options: ImportOptions): Promise<ImportResult> {
     if (this.config.readOnly) throw new Error('This connection is read-only, so DB Deck doesn’t import into it.');
@@ -1323,7 +1323,7 @@ function wrapsWhole(t: string): boolean {
   return depth === 0;
 }
 
-/** How SQL Server writes table DDL (drivers/ddl.ts): defaults are named constraints, DF_<table>_<column> (decision B). */
+/** How SQL Server writes table DDL (drivers/ddl.ts): defaults are named constraints, DF_<table>_<column>. */
 const DDL: DdlDialect = {
   quote: '[',
   table: (schema, name) => qualifiedName({ schema, name }),
