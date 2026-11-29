@@ -1,4 +1,4 @@
-// A Redis key view's pending grid edits → KeyChanges (phase 5, decisions K2–K4), and the commands that write them.
+// A Redis key view's pending grid edits → KeyChanges, and the commands that write them.
 // Pure (no vscode, no I/O). The webview is untrusted: it only says which cells and what new text; originals and
 // their exact bytes come from the extension's own copy of the key (`KeyContent.raw`).
 import type { KeyChange, KeyContent } from '../types';
@@ -34,7 +34,7 @@ export class InvalidKeyChanges extends Error {}
 /** The key changed since it was read; nothing was written. */
 export class KeyConflict extends Error {}
 
-/** Whether DB Deck edits values of this type (streams and RedisJSON stay read-only, decision K5). */
+/** Whether DB Deck edits values of this type (streams and RedisJSON stay read-only). */
 export function editableType(type: string): boolean {
   return type in SHAPES;
 }
@@ -234,7 +234,7 @@ export function describeKeyChanges(type: string, changes: KeyChange[]): string {
 /**
  * The commands that write the changes, in order, as arguments (the driver sends exactly these between MULTI and
  * EXEC). A list delete sets the element to `marker` and removes the markers at the end: Redis has no delete by
- * index (decision K4), and LSET keeps the other indexes in place until then.
+ * index, and LSET keeps the other indexes in place until then.
  */
 export function keyCommands(key: Uint8Array, changes: KeyChange[], marker: Uint8Array): Uint8Array[][] {
   const word = (s: string) => utf8(s);
@@ -247,7 +247,7 @@ export function keyCommands(key: Uint8Array, changes: KeyChange[], marker: Uint8
         first.push([word('SET'), key, c.value, word('KEEPTTL')]);
         break;
       case 'hset':
-        first.push([word('HSET'), key, c.field, c.value]);
+        then.push([word('HSET'), key, c.field, c.value]);
         break;
       case 'hdel':
         first.push([word('HDEL'), key, c.field]);
@@ -276,9 +276,8 @@ export function keyCommands(key: Uint8Array, changes: KeyChange[], marker: Uint8
         break;
     }
   }
-  // Deletes and edits first, so a deleted name can be added again in the same save; the markers last.
-  const hashAdds = first.filter((a) => text8(a[0]) === 'HSET');
-  const ordered = [...first.filter((a) => text8(a[0]) !== 'HSET'), ...hashAdds, ...then];
+  // Removals and list edits first, then what adds or sets a name; the list's delete markers last.
+  const ordered = [...first, ...then];
   if (markers) ordered.push([word('LREM'), key, word('0'), marker]);
   return ordered;
 }
@@ -339,10 +338,6 @@ export function isUtf8(bytes: Uint8Array): boolean {
 
 export function utf8(s: string): Uint8Array {
   return new TextEncoder().encode(s);
-}
-
-function text8(b: Uint8Array): string {
-  return new TextDecoder().decode(b);
 }
 
 function hex(b: Uint8Array): string {

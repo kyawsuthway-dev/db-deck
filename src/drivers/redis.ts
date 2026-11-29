@@ -15,8 +15,8 @@ const MAX_SCAN_STEPS = 50;
 
 /**
  * Redis through ioredis (5.11, loaded on first use from `redisLib.ts`). One client for the command editor on the
- * connection's own database, and one per database the tree browses, so the editor never needs SELECT (decision R8).
- * Every reply is read as bytes (`callBuffer`), so values stay exact (decision R5).
+ * connection's own database, and one per database the tree browses, so the editor never needs SELECT.
+ * Every reply is read as bytes (`callBuffer`), so values stay exact.
  */
 export class RedisDriver implements KeyValueDriver {
   private editor?: Promise<Client>;
@@ -40,7 +40,8 @@ export class RedisDriver implements KeyValueDriver {
   }
 
   async listDatabases(all: boolean): Promise<KeyDatabase[]> {
-    const client = await this.editorClient();
+    // The tree's own client, so a long command in the editor doesn't hold the listing up (or a Cancel break it).
+    const client = await this.browseClient(this.defaultDatabase());
     const own = this.defaultDatabase();
     const counts = new Map<number, { keys: number; expires: number }>();
     try {
@@ -101,7 +102,7 @@ export class RedisDriver implements KeyValueDriver {
     );
     const notes = new Set<string>();
     const cell = (v: unknown): Cell => cellOf(v, notes);
-    // The exact bytes behind editable cells (phase 5); shortened ones aren't kept, so they can't be matched.
+    // The exact bytes behind editable cells; shortened ones aren't kept, so they can't be matched.
     const keep = (b: Buffer): Uint8Array | undefined => (b.length > MAX_VALUE_BYTES ? undefined : b);
     const base = { type, ttlMs: Number(ttlMs), memory };
     const done = (c: Omit<KeyContent, 'type' | 'ttlMs' | 'memory'>): KeyContent => ({ ...base, ...c, messages: [...(c.messages ?? []), ...notes] });
@@ -178,7 +179,7 @@ export class RedisDriver implements KeyValueDriver {
   }
 
   /**
-   * The command editor's text: one command per line (decisions R7–R10). Every line is parsed and checked first, so a
+   * The command editor's text: one command per line. Every line is parsed and checked first, so a
    * quoting error, a refused command or a write on a read-only connection runs nothing. Cancel and the timeout stop
    * waiting by closing the editor's connection; Redis finishes the command it's running.
    */
@@ -246,7 +247,7 @@ export class RedisDriver implements KeyValueDriver {
   }
 
   /**
-   * One save of a key view (decisions K2–K4): on a short-lived client, WATCH the key, re-read the type and every
+   * One save of a key view: on a short-lived client, WATCH the key, re-read the type and every
    * original the changes touch, and only if all match send the commands in one MULTI / EXEC. EXEC answering nil
    * (the key changed after WATCH) is a conflict too. Nothing is written on a conflict.
    */
@@ -372,7 +373,7 @@ export class RedisDriver implements KeyValueDriver {
     }
   }
 
-  // --- Server panel (phase 5b, decisions K9–K12). Read through the connection's own browse client, so a long
+  // --- Server panel. Read through the connection's own browse client, so a long
   // command in the editor doesn't hold the panel up.
 
   async explain(): Promise<ExplainResult> {
@@ -421,7 +422,7 @@ export class RedisDriver implements KeyValueDriver {
       items.push({
         label: 'Persistence',
         value: aof ? 'AOF on' : 'RDB snapshots only',
-        detail: [saved ? `last snapshot ${new Date(saved * 1000).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC')}` : '', `${n('rdb_changes_since_last_save')} changes since`].filter(Boolean).join(' · '),
+        detail: [saved ? `last snapshot ${utcText(saved)}` : '', `${n('rdb_changes_since_last_save')} changes since`].filter(Boolean).join(' · '),
       });
     }
     if (info.has('role')) {
@@ -513,7 +514,7 @@ export class RedisDriver implements KeyValueDriver {
       const words = Array.isArray(args) ? (args as Uint8Array[]).map((a) => cliArg(a)) : [];
       return {
         id: String(id),
-        time: new Date(Number(at) * 1000).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC'),
+        time: utcText(Number(at)),
         micros: Number(micros),
         command: words.join(' '),
         client: [name instanceof Uint8Array ? keyText(name) : '', addr instanceof Uint8Array ? keyText(addr) : ''].filter(Boolean).join(' · '),
@@ -602,7 +603,7 @@ export class RedisDriver implements KeyValueDriver {
       if (mode === 'cluster' || mode === 'sentinel') {
         client.disconnect();
         forget();
-        throw new Error(`This is a Redis ${mode === 'cluster' ? 'Cluster node' : 'Sentinel'}: DB Deck connects to single servers and replicas only (decision R9).`);
+        throw new Error(`This is a Redis ${mode === 'cluster' ? 'Cluster node' : 'Sentinel'}: DB Deck connects to single servers and replicas only.`);
       }
     } catch (err) {
       // A login without INFO: it can't be checked, so carry on.
@@ -617,6 +618,11 @@ const SECRET_SETTING = /^(requirepass|masterauth)$|pass(word)?$|secret/i;
 
 export function secretSetting(name: string): boolean {
   return SECRET_SETTING.test(name);
+}
+
+/** Unix seconds as `2026-11-29 10:00:00 UTC`. */
+function utcText(seconds: number): string {
+  return new Date(seconds * 1000).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
 }
 
 function noPermission(err: unknown): boolean {
@@ -634,7 +640,7 @@ export function parseInfo(text: string): Map<string, string> {
   return map;
 }
 
-/** Which server INFO describes (decision K12): Valkey says so, KeyDB has its own fields, otherwise Redis. */
+/** Which server INFO describes: Valkey says so, KeyDB has its own fields, otherwise Redis. */
 export function serverName(info: Map<string, string>): string {
   const valkey = info.get('valkey_version');
   if (info.get('server_name') === 'valkey' || valkey) return `Valkey ${valkey ?? info.get('redis_version') ?? ''}`.trim();
@@ -701,7 +707,8 @@ function originalMatches(c: KeyChange, reply: unknown): boolean {
 
 /** Why a change's check failed, as a sentence. */
 function describeConflict(c: KeyChange): string {
-  const added = (what: string) => `${what} was added since the key was read.`;
+  // The name may also be past the first 10,000 elements shown, so the grid didn't know it was taken.
+  const added = (what: string) => `${what} already exists in the key (added since it was read, or past the first 10,000 shown).`;
   const changed = (what: string) => `${what} changed or was removed since the key was read.`;
   switch (c.kind) {
     case 'set':
