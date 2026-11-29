@@ -320,3 +320,91 @@ function writes(sql: string, dialect: SqlDbType, allowed: string[]): { kind: 'fi
 /** Keywords that change data, schema, permissions or the server, anywhere in a statement (strings and comments excluded). */
 const WRITING =
   /\b(INSERT|UPDATE|DELETE|MERGE|TRUNCATE|CREATE|DROP|ALTER|EXEC|EXECUTE|GRANT|DENY|REVOKE|BACKUP|RESTORE|DBCC|BULK|KILL|SHUTDOWN|RECONFIGURE|USE|OPENROWSET|OPENQUERY|OPENDATASOURCE)\b/i;
+
+/**
+ * A MongoDB explain document (find, aggregate, count, distinct; queryPlanner or executionStats) → one tree. Numbers
+ * arrive as BSON classes (promotion off), so they go through Number(). Classic and slot-based (`queryPlan`) plans,
+ * aggregation stages above their `$cursor`, and sharded plans (one child per shard) are understood.
+ */
+export function parseMongoPlan(explain: Record<string, unknown>, describe: (v: unknown) => string): PlanNode {
+  const obj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
+  const n = (v: unknown) => (v === undefined || v === null ? undefined : Number.isFinite(Number(v)) ? Number(v) : undefined);
+
+  const stageNode = (plan: Record<string, unknown>, stats: Record<string, unknown> | undefined): PlanNode => {
+    const p = obj(plan.queryPlan) ?? plan;
+    const stage = String(p.stage ?? '?');
+    const details: string[] = [];
+    if (p.indexName !== undefined) details.push(`Index: ${String(p.indexName)}`);
+    // MongoDB 8's EXPRESS stages give the key pattern as text already.
+    const keys = p.keyPattern === undefined ? undefined : typeof p.keyPattern === 'string' ? p.keyPattern : describe(p.keyPattern);
+    if (keys !== undefined) details.push(`Keys: ${keys}`);
+    if (p.direction !== undefined) details.push(`Direction: ${String(p.direction)}`);
+    if (p.filter !== undefined) details.push(`Filter: ${describe(p.filter)}`);
+    if (p.sortPattern !== undefined) details.push(`Sort: ${describe(p.sortPattern)}`);
+    if (p.limitAmount !== undefined) details.push(`Limit: ${n(p.limitAmount)}`);
+    if (p.skipAmount !== undefined) details.push(`Skip: ${n(p.skipAmount)}`);
+    if (stats?.docsExamined !== undefined) details.push(`Documents examined: ${n(stats.docsExamined)}`);
+    if (stats?.keysExamined !== undefined) details.push(`Keys examined: ${n(stats.keysExamined)}`);
+    const kids = [p.inputStage, ...(Array.isArray(p.inputStages) ? p.inputStages : [])].map(obj).filter((x): x is Record<string, unknown> => !!x);
+    const statKids = [stats?.inputStage, ...(Array.isArray(stats?.inputStages) ? (stats!.inputStages as unknown[]) : [])].map(obj);
+    const node: PlanNode = {
+      label: /IXSCAN$/.test(stage) && keys !== undefined ? `${stage} ${keys}` : stage,
+      details,
+      actualRows: n(stats?.nReturned),
+      actualMs: n(stats?.executionTimeMillisEstimate),
+      children: kids.map((k, i) => stageNode(k, statKids[i])),
+    };
+    if (stage === 'COLLSCAN') {
+      const examined = n(stats?.docsExamined);
+      if (p.filter !== undefined && (examined === undefined || examined > LARGE)) node.hint = 'Reads the whole collection: an index on the filtered fields may help.';
+    }
+    if (stage === 'SORT' && !kids.some((k) => String(k.stage) === 'IXSCAN')) node.hint ??= 'Sorts in memory: an index in the sort order may help.';
+    return node;
+  };
+
+  const fromPlanner = (e: Record<string, unknown>): PlanNode => {
+    const planner = obj(e.queryPlanner) ?? {};
+    const winning = obj(planner.winningPlan) ?? {};
+    const execution = obj(obj(e.executionStats)?.executionStages);
+    if (Array.isArray(winning.shards)) {
+      const shards = (winning.shards as unknown[]).map(obj).filter((x): x is Record<string, unknown> => !!x);
+      const execShards = Array.isArray(execution?.shards) ? (execution!.shards as unknown[]).map(obj) : [];
+      return {
+        label: String(winning.stage ?? 'SHARD_MERGE'),
+        details: [`Shards: ${shards.length}`],
+        children: shards.map((s, i) => {
+          const node = stageNode(obj(s.winningPlan) ?? {}, obj(execShards[i]?.executionStages));
+          node.details.unshift(`Shard: ${String(s.shardName ?? i + 1)}`);
+          return node;
+        }),
+      };
+    }
+    const node = stageNode(winning, execution);
+    const total = obj(e.executionStats);
+    if (total?.executionTimeMillis !== undefined) node.details.push(`Total time: ${n(total.executionTimeMillis)} ms`);
+    return node;
+  };
+
+  // An aggregation that isn't entirely pushed into the query layer: stages in order, the first holding the find plan.
+  if (Array.isArray(explain.stages)) {
+    let below: PlanNode | undefined;
+    for (const raw of explain.stages as unknown[]) {
+      const stage = obj(raw) ?? {};
+      const name = Object.keys(stage).find((k) => k.startsWith('$')) ?? '?';
+      const node: PlanNode =
+        name === '$cursor'
+          ? fromPlanner(obj(stage.$cursor) ?? {})
+          : {
+              label: name,
+              details: [describe(stage[name])],
+              actualRows: n(stage.nReturned),
+              actualMs: n(stage.executionTimeMillisEstimate),
+              children: [],
+            };
+      if (below) node.children.push(below);
+      below = node;
+    }
+    return below ?? { label: 'aggregate', details: [], children: [] };
+  }
+  return fromPlanner(explain);
+}

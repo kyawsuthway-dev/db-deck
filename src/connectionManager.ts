@@ -1,9 +1,9 @@
 import * as vscode from 'vscode';
-import { createDriver, DB_FAMILY, isSqlConnection, typeLabel, USES_NETWORK, type SqlConnectionConfig } from './drivers';
+import { createDriver, DB_FAMILY, isSqlConnection, SERVER_TOOLS, typeLabel, USES_NETWORK, type SqlConnectionConfig } from './drivers';
 import { errorMessage } from './drivers/common';
 import type { EnvConnections } from './env/envConnections';
 import { SshTunnel } from './ssh/sshTunnel';
-import type { ConnectionConfig, ConnectionScope, DatabaseDriver, DocumentDriver, Driver, StreamOpener } from './types';
+import type { ConnectionConfig, ConnectionScope, DatabaseDriver, DocumentDriver, Driver, ServerTools, StreamOpener } from './types';
 
 const CONNECTIONS_KEY = 'dbDeck.connections';
 /** Connections saved for this workspace only: private VS Code storage, never a file in the project. */
@@ -189,6 +189,14 @@ export class ConnectionManager implements vscode.Disposable {
   }
 
   /** A connected MongoDB driver (`DbKind.family` 'document'); other connections are refused. */
+  /** Explain and the Server panel's driver, for families that have them (`SERVER_TOOLS.tools`). */
+  async getTools(id: string): Promise<ServerTools> {
+    const config = this.get(id);
+    if (config && !SERVER_TOOLS[config.type].tools) throw new Error(`This isn’t available for ${typeLabel(config.type)} connections yet.`);
+    // SQL and MongoDB drivers both implement ServerTools.
+    return (await this.openDriver(id)) as unknown as ServerTools;
+  }
+
   async getDocumentDriver(id: string): Promise<DocumentDriver> {
     const config = this.get(id);
     if (config && DB_FAMILY[config.type] !== 'document') throw new Error(`This is for MongoDB connections, not ${typeLabel(config.type)}.`);

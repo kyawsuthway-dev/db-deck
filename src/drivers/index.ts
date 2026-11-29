@@ -1,4 +1,7 @@
 import type { ConnectionConfig, DatabaseDriver, DbType, Driver, OraclePrivilege, SignIn, SqlDbType, SslMode, StreamOpener } from '../types';
+import { explainable, parseStatement, readingStatement, runText, shellStatementAt, splitShellRanges, type ShellStatement } from '../document/shellStatement';
+import { splitSql, splitSqlRanges, statementAt } from '../query/splitSql';
+import { readOnlyStatement } from '../tools/plan';
 import { MongoDriver } from './mongodb';
 import { MysqlDriver } from './mysql';
 import { OracleDriver } from './oracle';
@@ -27,6 +30,40 @@ export const DB_FAMILY: Record<DbType, DbFamily> = {
 
 export function isSqlType(type: DbType): type is SqlDbType {
   return DB_FAMILY[type] === 'sql';
+}
+
+/** The language of a family's query editors (New Query); undefined while it has none. */
+export const EDITOR_LANGUAGE: Record<DbFamily, string | undefined> = {
+  sql: 'sql',
+  // mongosh-style text: JavaScript colors, parsed by DB Deck and never run as JavaScript (shellStatement.ts).
+  document: 'javascript',
+  keyvalue: undefined,
+};
+
+/** The editor's statement at `offset`, as it should run (Run Query, ▶ Run, Explain). */
+export function editorStatementAt(type: DbType, text: string, offset: number): { text: string; start: number } | undefined {
+  if (isSqlType(type)) {
+    const r = statementAt(text, splitSqlRanges(text, type), offset);
+    return r && { text: r.text, start: r.codeStart };
+  }
+  if (DB_FAMILY[type] === 'document') {
+    const r = shellStatementAt(text, offset);
+    // MongoDB statements carry the database of the `use` above them, so they run (and re-run from history) there.
+    return r && { text: runText(text, r.start, r.end), start: r.start };
+  }
+  return undefined;
+}
+
+/** The selected text, as it should run. */
+export function editorSelection(type: DbType, text: string, start: number, end: number): string {
+  return DB_FAMILY[type] === 'document' ? runText(text, start, end) : text.slice(start, end);
+}
+
+/** Where each statement of an editor's text starts (▶ Run CodeLens). */
+export function editorStatementStarts(type: DbType, text: string): number[] {
+  if (isSqlType(type)) return splitSqlRanges(text, type).map((r) => r.codeStart);
+  if (DB_FAMILY[type] === 'document') return splitShellRanges(text).map((r) => r.start);
+  return [];
 }
 
 /** A connection to a SQL database: what SQL features (and `createSqlDriver`) take. */
@@ -505,16 +542,72 @@ export const TABLE_FEATURES: Record<SqlDbType, TableFeatures> = {
 };
 
 /**
- * Which Server panel and Explain features a database has. `cancelQuery`: another session's running statement can be
- * cancelled while the session stays open (SQL Server can only end the session, with KILL).
+ * Which Server panel and Explain features a database has (none: `tools` false). `cancelQuery`: another session's
+ * running statement can be cancelled while the session stays open (SQL Server can only end the session, with KILL);
+ * `endSession`: a session can be ended; `noun` / `cancelLabel`: what the panel calls a process and its cancel.
  */
-export const SERVER_TOOLS: Record<SqlDbType, { processes: boolean; explainAnalyze: boolean; cancelQuery: boolean }> = {
-  postgres: { processes: true, explainAnalyze: true, cancelQuery: true },
+export interface ServerToolFlags {
+  tools: boolean;
+  processes: boolean;
+  explainAnalyze: boolean;
+  cancelQuery: boolean;
+  endSession: boolean;
+  noun: string;
+  cancelLabel: string;
+}
+
+const SQL_TOOLS = { tools: true, processes: true, endSession: true, noun: 'session', cancelLabel: 'Cancel Query' };
+
+export const SERVER_TOOLS: Record<DbType, ServerToolFlags> = {
+  postgres: { ...SQL_TOOLS, explainAnalyze: true, cancelQuery: true },
   // MariaDB has neither EXPLAIN ANALYZE nor FORMAT=TREE; the driver detects it and says so.
-  mysql: { processes: true, explainAnalyze: true, cancelQuery: true },
-  sqlite: { processes: false, explainAnalyze: false, cancelQuery: false },
+  mysql: { ...SQL_TOOLS, explainAnalyze: true, cancelQuery: true },
+  sqlite: { ...SQL_TOOLS, processes: false, endSession: false, explainAnalyze: false, cancelQuery: false },
   // No Explain Analyze: SQL Server has no read-only transaction to run a statement in safely.
-  sqlserver: { processes: true, explainAnalyze: false, cancelQuery: false },
+  sqlserver: { ...SQL_TOOLS, explainAnalyze: false, cancelQuery: false },
   // No Explain Analyze: a read-only transaction doesn't stop DDL. ALTER SYSTEM CANCEL SQL (18c and later) cancels a statement.
-  oracle: { processes: true, explainAnalyze: false, cancelQuery: true },
+  oracle: { ...SQL_TOOLS, explainAnalyze: false, cancelQuery: true },
+  // Operations, not sessions: Kill Op stops one ($currentOp / killOp). Explain Analyze is executionStats, reads only.
+  mongodb: { tools: true, processes: true, explainAnalyze: true, cancelQuery: true, endSession: false, noun: 'operation', cancelLabel: 'Kill Op' },
+  // Not built yet (Redis phases 4–5).
+  redis: { tools: false, processes: false, explainAnalyze: false, cancelQuery: false, endSession: false, noun: 'client', cancelLabel: 'Kill Client' },
 };
+
+/** The one statement Explain works on in an editor's text (SQL, or MongoDB with its `use` line), or why there isn't one. */
+export function explainStatement(type: DbType, text: string): { statement: string } | { problem: string } {
+  const one = 'Explain works on one statement at a time: select just one, or put the cursor in it.';
+  if (isSqlType(type)) {
+    const statements = splitSql(text, type).filter((s) => s.trim().replace(/;$/, '').trim());
+    if (statements.length !== 1) return { problem: statements.length ? one : 'There is no statement to explain.' };
+    return { statement: statements[0] };
+  }
+  if (DB_FAMILY[type] === 'document') {
+    const ranges = splitShellRanges(text);
+    const others = ranges.filter((r) => !/^use\s+\S+\s*$/.test(r.text));
+    if (others.length !== 1) return { problem: others.length ? one : 'There is no statement to explain.' };
+    let st: ShellStatement;
+    try {
+      st = parseStatement(others[0].text);
+    } catch (err) {
+      return { problem: err instanceof Error ? err.message : String(err) };
+    }
+    if (!explainable(st)) return { problem: 'MongoDB Explain works on find, findOne, aggregate, countDocuments and distinct.' };
+    return { statement: text.trim() };
+  }
+  return { problem: `${typeLabel(type)} has no Explain.` };
+}
+
+/** Why Explain Analyze can't run this statement (it runs it), or undefined when it can. */
+export function analyzeProblem(type: DbType, statement: string): string | undefined {
+  if (!SERVER_TOOLS[type].explainAnalyze) return `${typeLabel(type)} has no EXPLAIN ANALYZE.`;
+  if (isSqlType(type)) {
+    const check = readOnlyStatement(statement, type);
+    return check.ok ? undefined : check.reason;
+  }
+  const last = splitShellRanges(statement).pop();
+  try {
+    return last && readingStatement(parseStatement(last.text)) ? undefined : 'Explain Analyze runs the statement, so it only explains statements that read.';
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+}

@@ -1,4 +1,5 @@
 // Query history entries: building, capping and grouping them. Pure: no vscode, no I/O.
+import type { DbFamily } from '../drivers';
 import type { StatementResult } from '../types';
 
 export interface HistoryEntry {
@@ -16,6 +17,8 @@ export interface HistoryEntry {
   ok: boolean;
   /** "3 rows", "2 rows affected", or the first line of the error. */
   summary: string;
+  /** The editor language it ran in, when not SQL (MongoDB), so Open and Run Again pick the right editor and connections. */
+  family?: DbFamily;
 }
 
 /** Entries kept per workspace. */
@@ -33,6 +36,7 @@ export function makeEntry(input: {
   sql: string;
   at: Date;
   results: StatementResult[];
+  family?: DbFamily;
 }): HistoryEntry {
   const { results } = input;
   const shortened = input.sql.length > MAX_SQL_LENGTH;
@@ -47,6 +51,7 @@ export function makeEntry(input: {
     statements: results.length,
     ok: !results.some((r) => r.error),
     summary: summarize(results),
+    ...(input.family && input.family !== 'sql' ? { family: input.family } : {}),
   };
 }
 

@@ -84,6 +84,8 @@ export class CollectionViews implements vscode.Disposable {
   private prepared?: PreparedSave;
   private saving = false;
   private readonly panelClosed: vscode.Disposable;
+  /** Field names and types of the last page read per collection, for the query editor's suggestions. */
+  private readonly fields = new Map<string, { name: string; type: string }[]>();
   /** Column types of the page on screen, for the detail pane. */
   private types: Record<string, string> = {};
 
@@ -193,6 +195,11 @@ export class CollectionViews implements vscode.Disposable {
     void this.showPage(view, false);
   }
 
+  /** Fields of the last page DB Deck read of a collection (never queried for this). */
+  fieldsOf(connectionId: string, database: string, collection: string): { name: string; type: string }[] {
+    return this.fields.get(hiddenKey(connectionId, database, collection)) ?? [];
+  }
+
   /** Insert Document…: from a collection in the tree, or the collection on screen. */
   async insertDocument(target?: { connectionId: string; database: string; collection: string; isView: boolean; system: boolean }): Promise<void> {
     const t = target ?? this.view;
@@ -253,6 +260,11 @@ export class CollectionViews implements vscode.Disposable {
           view.columns = grid.columns;
           this.types = grid.types;
         }
+        const key = hiddenKey(view.connectionId, view.database, view.collection);
+        this.fields.delete(key);
+        this.fields.set(key, grid.columns.map((name) => ({ name, type: grid.types[name] ?? '' })));
+        // The newest 50 collections only.
+        if (this.fields.size > 50) this.fields.delete(this.fields.keys().next().value!);
         result = { sql: text, columns: grid.columns, rows: grid.rows, durationMs: Date.now() - started };
       }
     } catch (err) {

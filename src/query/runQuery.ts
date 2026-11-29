@@ -1,12 +1,12 @@
 import * as vscode from 'vscode';
 import type { ConnectionManager } from '../connectionManager';
 import { CANCELLED, errorMessage } from '../drivers/common';
-import { typeLabel } from '../drivers';
+import { DB_FAMILY, EDITOR_LANGUAGE, editorSelection, editorStatementAt, isSqlType, typeLabel, type DbFamily } from '../drivers';
 import { isBinaryType } from '../export/formats';
-import type { ColumnInfo, Driver, FilterHints, RunOptions, SortKey, StatementResult, TableInfo } from '../types';
+import type { ColumnInfo, ConnectionConfig, Driver, FilterHints, RunOptions, SortKey, StatementResult, TableInfo } from '../types';
 import type { ResultsPanel, ResultsRequest, TableViewState } from '../views/ResultsPanel';
 import { CollectionViews, type CollectionSource } from '../document/collectionView';
-import { splitSql, splitSqlRanges, statementAt, stripLeadingComments } from './splitSql';
+import { splitSql, stripLeadingComments } from './splitSql';
 
 const FILE_CONNECTIONS_KEY = 'dbDeck.documentConnections';
 /** Hidden table-view columns, by connection and table: `{ [key]: names }`. */
@@ -150,13 +150,14 @@ export class QueryController implements vscode.Disposable {
     this.updateStatus();
   }
 
-  /** Opens a new SQL editor bound to a connection. */
+  /** Opens a new query editor bound to a connection: SQL, or mongosh-style text for MongoDB (`EDITOR_LANGUAGE`). */
   async newQuery(connectionId?: string, initialSql = ''): Promise<void> {
     connectionId ??= await this.pickConnection();
     if (!connectionId) return;
-    // SQL editors are for SQL connections only (menus already leave MongoDB and Redis out).
-    if (!this.manager.getSql(connectionId)) return;
-    const doc = await vscode.workspace.openTextDocument({ language: 'sql', content: initialSql });
+    const language = this.languageOf(connectionId);
+    // Families without an editor (Redis, for now) have no New Query.
+    if (!language) return;
+    const doc = await vscode.workspace.openTextDocument({ language, content: initialSql });
     await this.setConnection(doc, connectionId);
     const editor = await vscode.window.showTextDocument(doc);
     const end = doc.lineAt(doc.lineCount - 1).range.end;
@@ -181,9 +182,9 @@ export class QueryController implements vscode.Disposable {
     const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri);
     if (!doc || typeof offset !== 'number' || !Number.isSafeInteger(offset)) return;
     const connectionId = this.connectionFor(doc);
-    if (!connectionId) return;
-    const text = doc.getText();
-    const statement = statementAt(text, splitSqlRanges(text, this.manager.getSql(connectionId)!.type), offset);
+    const type = connectionId && this.manager.get(connectionId)?.type;
+    if (!connectionId || !type) return;
+    const statement = editorStatementAt(type, doc.getText(), offset);
     if (statement) await this.runSql(connectionId, statement.text);
   }
 
@@ -209,19 +210,24 @@ export class QueryController implements vscode.Disposable {
     }
     let connectionId = this.connectionFor(doc);
     if (!connectionId) {
+      // Only SQL files can be linked by picking a connection; a MongoDB editor comes from New Query on a database.
+      if (doc.languageId !== 'sql') {
+        void vscode.window.showInformationMessage('This editor isn’t linked to a DB Deck connection. Use New Query on a database to open one that is.');
+        return undefined;
+      }
       connectionId = await this.pickConnection();
       if (!connectionId) return undefined;
       await this.setConnection(doc, connectionId);
     }
+    const type = this.manager.get(connectionId)!.type;
+    const text = doc.getText();
     let sql: string;
     if (scope === 'all') {
-      sql = doc.getText();
+      sql = text;
     } else if (!editor.selection.isEmpty) {
-      sql = doc.getText(editor.selection);
+      sql = editorSelection(type, text, doc.offsetAt(editor.selection.start), doc.offsetAt(editor.selection.end));
     } else {
-      const text = doc.getText();
-      const statement = statementAt(text, splitSqlRanges(text, this.manager.getSql(connectionId)!.type), doc.offsetAt(editor.selection.active));
-      sql = statement?.text ?? '';
+      sql = editorStatementAt(type, text, doc.offsetAt(editor.selection.active))?.text ?? '';
     }
     if (!sql.trim()) {
       void vscode.window.showInformationMessage('There is no SQL to run.');
@@ -235,9 +241,9 @@ export class QueryController implements vscode.Disposable {
     const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri);
     if (!doc || typeof offset !== 'number' || !Number.isSafeInteger(offset)) return undefined;
     const connectionId = this.connectionFor(doc);
-    if (!connectionId) return undefined;
-    const text = doc.getText();
-    const statement = statementAt(text, splitSqlRanges(text, this.manager.getSql(connectionId)!.type), offset);
+    const type = connectionId && this.manager.get(connectionId)?.type;
+    if (!connectionId || !type) return undefined;
+    const statement = editorStatementAt(type, doc.getText(), offset);
     return statement ? { connectionId, sql: statement.text } : undefined;
   }
 
@@ -245,16 +251,24 @@ export class QueryController implements vscode.Disposable {
    * Runs SQL on a connection, as if run from an editor (Run Again, saved queries). When the connection
    * is missing or was removed, asks which one to use.
    */
-  async runSqlOn(connectionId: string | undefined, sql: string): Promise<void> {
-    const id = connectionId && this.manager.get(connectionId) ? connectionId : await this.pickConnection();
+  async runSqlOn(connectionId: string | undefined, sql: string, family: DbFamily = 'sql'): Promise<void> {
+    const id = connectionId && this.manager.get(connectionId) ? connectionId : await this.pickConnection(family);
     if (id) await this.runSql(id, sql);
   }
 
-  /** Opens SQL in a new editor, linked to the connection if it still exists. Nothing runs. */
-  async openSql(connectionId: string | undefined, sql: string): Promise<void> {
-    const doc = await vscode.workspace.openTextDocument({ language: 'sql', content: sql });
-    if (connectionId && this.manager.get(connectionId)) await this.setConnection(doc, connectionId);
+  /** Opens a query in a new editor, linked to the connection if it still exists. Nothing runs. */
+  async openSql(connectionId: string | undefined, sql: string, family: DbFamily = 'sql'): Promise<void> {
+    const linked = connectionId && this.manager.get(connectionId) ? connectionId : undefined;
+    const language = (linked ? this.languageOf(linked) : EDITOR_LANGUAGE[family]) ?? 'sql';
+    const doc = await vscode.workspace.openTextDocument({ language, content: sql });
+    if (linked) await this.setConnection(doc, linked);
     await vscode.window.showTextDocument(doc);
+  }
+
+  /** The language of a connection's query editors, if its family has one. */
+  languageOf(connectionId: string): string | undefined {
+    const config = this.manager.get(connectionId);
+    return config && EDITOR_LANGUAGE[DB_FAMILY[config.type]];
   }
 
   /**
@@ -488,7 +502,8 @@ export class QueryController implements vscode.Disposable {
     const startedAt = new Date();
     let results: StatementResult[];
     try {
-      const driver = await this.manager.getDriver(connectionId);
+      // Any family's driver runs editor text (DatabaseDriver.query).
+      const driver = await this.manager.openDriver(connectionId);
       results =
         (await this.inTurn(
           { token, connectionId, label: title, sql },
@@ -500,8 +515,8 @@ export class QueryController implements vscode.Disposable {
     }
     this.panel.showResults(token, title, results);
     this.ran.fire({ connectionId, sql, results, startedAt });
-    const type = this.manager.getSql(connectionId)?.type;
-    if (type && splitSql(sql, type).some((st) => SCHEMA_CHANGE.test(stripLeadingComments(st)))) this.schemaChanged.fire(connectionId);
+    const type = this.manager.get(connectionId)?.type;
+    if (type && isSqlType(type) && splitSql(sql, type).some((st) => SCHEMA_CHANGE.test(stripLeadingComments(st)))) this.schemaChanged.fire(connectionId);
   }
 
   /**
@@ -571,8 +586,8 @@ export class QueryController implements vscode.Disposable {
     const key = doc.uri.toString();
     let id = doc.isUntitled ? this.untitled.get(key) : this.fileConnections()[key];
     if (!id) for (const resolve of this.linkResolvers) id ??= resolve(doc.uri);
-    // Only SQL connections: a link to anything else (it can't run SQL) counts as none.
-    return id && this.manager.getSql(id) ? id : undefined;
+    // Only a connection whose editors use this document's language (a SQL file can't run on MongoDB).
+    return id && this.languageOf(id) === doc.languageId ? id : undefined;
   }
 
   private async setConnection(doc: vscode.TextDocument, connectionId: string): Promise<void> {
@@ -590,9 +605,9 @@ export class QueryController implements vscode.Disposable {
     return this.context.workspaceState.get<Record<string, string>>(FILE_CONNECTIONS_KEY, {});
   }
 
-  /** A SQL connection for an editor (MongoDB and Redis connections can't run SQL). */
-  async pickConnection(): Promise<string | undefined> {
-    const connections = this.manager.listSql();
+  /** A connection for an editor of this family (SQL by default: a SQL file can't run on MongoDB). */
+  async pickConnection(family: DbFamily = 'sql'): Promise<string | undefined> {
+    const connections: ConnectionConfig[] = this.manager.list().filter((c) => DB_FAMILY[c.type] === family);
     if (connections.length === 0) {
       const add = await vscode.window.showInformationMessage('No database connections yet.', 'Add Connection');
       if (add) await vscode.commands.executeCommand('dbDeck.addConnection');
@@ -612,12 +627,13 @@ export class QueryController implements vscode.Disposable {
   /** The status bar item, and the `dbDeck.editorLinked` context key that DB Deck's keybindings depend on. */
   private updateStatus(): void {
     const doc = vscode.window.activeTextEditor?.document;
-    if (doc?.languageId !== 'sql') {
+    const id = doc && this.connectionFor(doc);
+    // SQL files always show their connection (or "No connection"); other languages only when DB Deck linked them.
+    if (!doc || (doc.languageId !== 'sql' && !id)) {
       this.statusItem.hide();
       this.setLinked(false);
       return;
     }
-    const id = this.connectionFor(doc);
     const config = id ? this.manager.get(id) : undefined;
     this.statusItem.text = `$(${config?.readOnly ? 'lock' : 'database'}) ${config ? config.name : 'No connection'}`;
     this.statusItem.tooltip = config?.readOnly

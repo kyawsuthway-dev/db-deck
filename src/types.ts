@@ -138,7 +138,7 @@ export interface DocumentQuery {
 }
 
 /** A MongoDB database's driver (`DbKind.family` 'document'). */
-export interface DocumentDriver extends DatabaseDriver {
+export interface DocumentDriver extends DatabaseDriver, ServerTools {
   /** Databases the user may see; system ones flagged. */
   listDatabases(): Promise<DocumentDatabase[]>;
   listCollections(database: string): Promise<CollectionInfo[]>;
@@ -447,10 +447,36 @@ export interface DatabaseDriver {
   /** Opens the connection. Throws with a readable message when it can't. */
   connect(): Promise<void>;
   close(): Promise<void>;
+  /**
+   * Runs a query editor's text (SQL, or MongoDB's mongosh subset): one result per statement, stopping at the first
+   * error; Cancel and the timeout through `runEach`.
+   */
+  query(text: string, options?: RunOptions): Promise<StatementResult[]>;
+}
+
+/**
+ * Explain and the Server panel, for every family that has them (decision P12): the panels take these through
+ * `ConnectionManager.getTools`, so they never check a database's family.
+ */
+export interface ServerTools {
+  /**
+   * The plan of one statement. Plain: estimates only, never runs it (SQL: on the long-lived connection, so session
+   * settings apply). `analyze`: runs it (SQL: on a short-lived connection inside a read-only transaction that is
+   * rolled back); callers check `analyzeProblem` first. Throws a readable error where the database can't.
+   */
+  explain(statement: string, analyze: boolean): Promise<ExplainResult>;
+  /** Version, uptime, sizes, connections… (read-only). */
+  serverStatus(): Promise<ServerItem[]>;
+  /** The server's settings (read-only). */
+  serverSettings(): Promise<ServerItem[]>;
+  /** Sessions (MongoDB: operations) on the server (read-only); empty where there are none (SQLite). */
+  listProcesses(): Promise<ServerProcess[]>;
+  /** Cancels a session's running query (MongoDB: kills the operation), or ends the session. Only after the user confirmed. */
+  endProcess(id: string, how: 'cancel' | 'terminate'): Promise<void>;
 }
 
 /** A SQL database's driver (`DbKind.family` 'sql'). */
-export interface Driver extends DatabaseDriver {
+export interface Driver extends DatabaseDriver, ServerTools {
   listTables(): Promise<TableInfo[]>;
   listColumns(table: TableInfo): Promise<ColumnInfo[]>;
   /** Tables, views, functions, procedures and sequences of the user schemas (no system ones), for Find Object. Read-only. */
@@ -537,20 +563,6 @@ export interface Driver extends DatabaseDriver {
    * recreated. Throws a readable error for a change the database can't make.
    */
   alterTableSql(before: TableDesign, after: TableDesign, changes: DesignChange[]): { statements: string[]; rebuild: boolean };
-  /**
-   * The plan of one statement. Plain: estimates only, on the long-lived connection (session settings apply).
-   * `analyze`: runs it, on a short-lived connection inside a read-only transaction that is rolled back;
-   * callers check `readOnlyStatement` first. Throws a readable error where the database can't.
-   */
-  explain(sql: string, analyze: boolean): Promise<ExplainResult>;
-  /** Version, uptime, sizes, connections… (read-only). */
-  serverStatus(): Promise<ServerItem[]>;
-  /** The server's settings (read-only). */
-  serverSettings(): Promise<ServerItem[]>;
-  /** Sessions on the server (read-only); empty where there are none (SQLite). */
-  listProcesses(): Promise<ServerProcess[]>;
-  /** Cancels a session's running query, or ends the session. Only after the user confirmed. */
-  endProcess(id: string, how: 'cancel' | 'terminate'): Promise<void>;
   /** Tables whose foreign keys reference this one (labels like `schema.name`), for the Truncate / Drop forms. Read-only. */
   referencingTables(table: TableInfo): Promise<string[]>;
   /**

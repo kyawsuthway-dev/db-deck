@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import * as vscode from 'vscode';
 import type { ConnectionManager } from '../connectionManager';
+import { DB_FAMILY } from '../drivers';
 import type { QueryController, QueryRun } from '../query/runQuery';
 import { addEntry, firstLine, makeEntry, readEntries, type HistoryEntry } from './entries';
 
@@ -39,8 +40,9 @@ export class QueryHistory implements vscode.Disposable {
 
   /** Opens the SQL in a new editor, linked to its connection if it still exists. Nothing runs. */
   async open(entry: HistoryEntry): Promise<void> {
-    const note = entry.shortened ? '-- Shortened in DB Deck’s query history: only the start of this SQL was kept.\n' : '';
-    await this.queries.openSql(entry.connectionId, note + entry.sql);
+    const comment = entry.family === 'document' ? '//' : '--';
+    const note = entry.shortened ? `${comment} Shortened in DB Deck’s query history: only the start of this query was kept.\n` : '';
+    await this.queries.openSql(entry.connectionId, note + entry.sql, entry.family);
   }
 
   /** Runs the entry again, like running it from an editor. Shortened SQL is never run. */
@@ -49,7 +51,7 @@ export class QueryHistory implements vscode.Disposable {
       void vscode.window.showWarningMessage('This query was too long to keep in full, so it can’t be run again from history.');
       return;
     }
-    await this.queries.runSqlOn(entry.connectionId, entry.sql);
+    await this.queries.runSqlOn(entry.connectionId, entry.sql, entry.family);
   }
 
   async copy(entry: HistoryEntry): Promise<void> {
@@ -106,6 +108,7 @@ export class QueryHistory implements vscode.Disposable {
       sql: run.sql,
       at: run.startedAt,
       results: run.results,
+      family: ((type) => type && DB_FAMILY[type])(this.manager.get(run.connectionId)?.type),
     });
     void this.update((entries) => addEntry(entries, entry));
   }

@@ -1,7 +1,7 @@
 // mongosh's literal syntax (decision M3): `{ status: 'paid', total: { $gt: 10 }, _id: ObjectId('…') }`, parsed by
 // DB Deck into a tree the driver turns into BSON. Never evaluated: there is no JavaScript here, only literals and a
-// fixed list of constructors. Pure (no library, no `vscode`), so it's tested in plain Node; phase 3's query editor
-// uses the same parser.
+// fixed list of constructors. Pure (no library, no `vscode`), so it's tested in plain Node; the query editor
+// (`shellStatement.ts`) reads its arguments with the same parser.
 
 export type ShellValue =
   | { t: 'object'; entries: [string, ShellValue][] }
@@ -63,7 +63,18 @@ export function parseFilter(text: string): ShellValue & { t: 'object' } {
   return value;
 }
 
-/** One value (phase 3's editor reads arguments with this). */
+/**
+ * One value starting at `start` (the query editor's arguments), with where it ends. Throws `ShellSyntaxError` with
+ * offsets into `text`; JavaScript run on the server is refused as in `parseFilter`.
+ */
+export function readValue(text: string, start: number): { value: ShellValue; end: number } {
+  const p = new Parser(text, start);
+  const value = p.value();
+  refuseJavaScript(value, p);
+  return { value, end: p.at() };
+}
+
+/** One value (a document typed in a document tab). */
 export function parseValue(text: string): ShellValue {
   const p = new Parser(text);
   p.space();
@@ -86,8 +97,17 @@ function refuseJavaScript(v: ShellValue, p: Parser): void {
 }
 
 class Parser {
-  private i = 0;
-  constructor(private readonly s: string) {}
+  private i: number;
+  constructor(
+    private readonly s: string,
+    start = 0,
+  ) {
+    this.i = start;
+  }
+
+  at(): number {
+    return this.i;
+  }
 
   done(): boolean {
     return this.i >= this.s.length;

@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import type { ConnectionManager } from '../connectionManager';
 import { errorMessage } from '../drivers/common';
 import type { QueryController } from '../query/runQuery';
-import { connectionOfPath, fileNameOf, nameProblem, queryNameOf, sameName } from './names';
+import { connectionOfPath, extensionOf, fileNameOf, nameProblem, queryNameOf, sameName } from './names';
 
 /** id → last known name, so queries of removed connections can still say whose they were. */
 const NAMES_KEY = 'dbDeck.savedQueryConnections';
@@ -22,7 +22,8 @@ export interface SavedQueryGroup {
 }
 
 /**
- * Saved queries are real .sql files in DB Deck's storage: `<globalStorage>/queries/<connectionId>/<name>.sql`.
+ * Saved queries are real files in DB Deck's storage: `<globalStorage>/queries/<connectionId>/<name>.sql`, or `.js`
+ * for MongoDB (its editors' language).
  * VS Code's editor does the editing and saving; a file is linked to the connection of its folder.
  * File access goes through vscode.workspace.fs, so it works in remote sessions too.
  */
@@ -75,14 +76,16 @@ export class SavedQueries implements vscode.Disposable {
   }
 
   /**
-   * Saves the active SQL editor's text as a named query of its connection. An untitled editor is replaced
+   * Saves the active query editor's text as a named query of its connection. An untitled editor is replaced
    * by the saved file; an editor that already is a saved query just saves.
    */
   async saveActiveEditor(): Promise<void> {
     const editor = vscode.window.activeTextEditor;
     const doc = editor?.document;
-    if (!editor || !doc || doc.languageId !== 'sql') {
-      void vscode.window.showInformationMessage('Open a SQL editor to save its query (DB Deck: New Query).');
+    const linked = doc && this.queries.connectionFor(doc);
+    // SQL files, and other editors only when DB Deck linked them (MongoDB's are JavaScript).
+    if (!editor || !doc || (doc.languageId !== 'sql' && !linked)) {
+      void vscode.window.showInformationMessage('Open a query editor to save its query (DB Deck: New Query).');
       return;
     }
     if (this.connectionOf(doc.uri)) {
@@ -93,7 +96,7 @@ export class SavedQueries implements vscode.Disposable {
       void vscode.window.showInformationMessage('There is no SQL to save yet.');
       return;
     }
-    const connectionId = this.queries.connectionFor(doc) ?? (await this.queries.pickConnection());
+    const connectionId = linked ?? (await this.queries.pickConnection());
     if (!connectionId) return;
     const folder = vscode.Uri.joinPath(this.root, connectionId);
     const existing = await this.namesIn(folder);
@@ -105,7 +108,7 @@ export class SavedQueries implements vscode.Disposable {
     });
     if (name === undefined) return;
 
-    const uri = vscode.Uri.joinPath(folder, fileNameOf(name));
+    const uri = vscode.Uri.joinPath(folder, fileNameOf(name, doc.languageId === 'sql' ? 'sql' : 'js'));
     const text = doc.getText();
     try {
       await vscode.workspace.fs.createDirectory(folder);
@@ -129,7 +132,7 @@ export class SavedQueries implements vscode.Disposable {
     const group = (await this.groups()).find((g) => g.connectionId === connectionId);
     if (!group) {
       void vscode.window.showInformationMessage(
-        `No saved queries for ${name} yet. In one of its SQL editors, use Save Query… (Ctrl/Cmd+S in a new editor).`,
+        `No saved queries for ${name} yet. In one of its query editors, use Save Query… (Ctrl/Cmd+S in a new editor).`,
       );
       return;
     }
@@ -148,7 +151,7 @@ export class SavedQueries implements vscode.Disposable {
       void vscode.window.showInformationMessage('This saved query is empty.');
       return;
     }
-    await this.queries.runSqlOn(this.queries.connectionFor(doc), sql);
+    await this.queries.runSqlOn(this.queries.connectionFor(doc), sql, extensionOf(query.uri.path) === 'js' ? 'document' : 'sql');
   }
 
   async rename(query: SavedQuery): Promise<void> {
@@ -163,7 +166,7 @@ export class SavedQueries implements vscode.Disposable {
     if (name === undefined || name === query.name) return;
     // A WorkspaceEdit also moves an open editor to the new file.
     const edit = new vscode.WorkspaceEdit();
-    edit.renameFile(query.uri, vscode.Uri.joinPath(folder, fileNameOf(name)), { overwrite: false });
+    edit.renameFile(query.uri, vscode.Uri.joinPath(folder, fileNameOf(name, extensionOf(query.uri.path))), { overwrite: false });
     if (!(await vscode.workspace.applyEdit(edit))) {
       void vscode.window.showErrorMessage(`Couldn’t rename "${query.name}".`);
     }
