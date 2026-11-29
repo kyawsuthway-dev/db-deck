@@ -28,7 +28,8 @@ paths:
 - The results grid's right-click menu is `webview/context`, matched with `webviewId == 'dbDeck.results' && webviewSection == 'grid'`; the grid element sets `data-vscode-context`. Those commands are hidden from the Command Palette.
 - The ER diagram's table cards have a right-click menu (`webviewId == 'dbDeck.diagram' && webviewSection == 'table'`: Open Rows, Design Table…, Show DDL). Each card's `data-vscode-context` holds the panel key and table name; the commands check both against the panel's own table list.
 - The results header's right-click menu is `webviewSection == 'header'` (Hide Column); the header sets its own `data-vscode-context`, which takes precedence over the grid's.
-- Grid edit commands (Set to NULL, Delete Rows, Add Row) also require `dbDeckEditable`, which the grid sets in `data-vscode-context` only for editable table views; they use group `3_edit`.
+- Grid edit commands (Set to NULL, Delete Rows, Add Row) also require `dbDeckEditable`, which the grid sets in `data-vscode-context` only for editable table views; they use group `3_edit`. Open Document requires `dbDeckDocument`, set only for a MongoDB collection view's grid (group `0_document`).
+- MongoDB tree items: `mongoDatabase[.system]`, folders `mongoObjects.collection` / `mongoObjects.view`, `collection[.view][.system]` (Show Documents matches `/^collection/`), `documentIndex`. None starts with `connection`, `table` or `schema`, so no SQL menu matches them.
 - View toolbars use `view/title` with `group: "navigation@N"`. Item `contextValue`s: `savedQuery`, `historyEntry`, and `historyEntry.shortened` (no Run Again).
 - DB Deck's keybindings in SQL editors (`Ctrl/Cmd+Enter`, `Ctrl/Cmd+Shift+Enter`, `Ctrl/Cmd+S` in untitled editors) require `dbDeck.editorLinked`, a context key `QueryController` sets for the active editor, so other SQL extensions keep their keys in their own editors.
 
