@@ -10,3 +10,6 @@ database icon instead of the trademark: Tabler Icons' filled `database` (3.51.0,
 
 Oracle's logo also needs a license from Oracle (its trademark guidelines), so Oracle uses the same Tabler `database`
 icon in Oracle red (`#C74634`, dark `#F0826E`).
+
+MongoDB and Redis use the same Tabler `database` icon in their colors until their trademark policies have been
+checked: MongoDB green (`#47A248`, dark `#7BC96F`) and Redis red (`#DC382D`, dark `#FF7A6E`).

@@ -4,7 +4,7 @@ import { describeChange, diffDesign, type DesignChange } from '../design/diff';
 import { changeNotes, type DesignNote, type DesignNoteTone } from '../design/notes';
 import { checkDesign, parseDesign, withServerFields, type DesignErrors, type TableDesign } from '../design/model';
 import { errorMessage, ScriptError } from '../drivers/common';
-import { createDriver, DB_KINDS, TABLE_FEATURES, TRANSACTIONAL_DDL, typeLabel } from '../drivers';
+import { createSqlDriver, DB_KINDS, TABLE_FEATURES, TRANSACTIONAL_DDL, typeLabel } from '../drivers';
 import type { TableInfo } from '../types';
 import { FormPanel, FormTabs } from './FormPanel';
 
@@ -60,7 +60,7 @@ export class TableDesignForms implements vscode.Disposable {
 
   /** `schema`: where it was opened (a schema folder); otherwise the connection's default. */
   openNew(connectionId: string, schema?: string): void {
-    const config = this.manager.get(connectionId);
+    const config = this.manager.getSql(connectionId);
     if (!config) return;
     if (config.readOnly) {
       void vscode.window.showErrorMessage(`"${config.name}" is read-only, so DB Deck won’t create tables on it.`);
@@ -71,7 +71,7 @@ export class TableDesignForms implements vscode.Disposable {
   }
 
   openDesign(connectionId: string, table: TableInfo): void {
-    const config = this.manager.get(connectionId);
+    const config = this.manager.getSql(connectionId);
     if (!config || table.kind !== 'table') return;
     if (config.readOnly) {
       void vscode.window.showErrorMessage(`"${config.name}" is read-only, so DB Deck won’t change tables on it.`);
@@ -162,7 +162,7 @@ class TableDesignPanel extends FormPanel<DesignMessage> {
   }
 
   private async init(): Promise<void> {
-    const config = this.manager.get(this.connectionId);
+    const config = this.manager.getSql(this.connectionId);
     if (!config) return this.dispose();
     const features = TABLE_FEATURES[config.type];
     const kind = DB_KINDS.find((k) => k.type === config.type);
@@ -215,7 +215,7 @@ class TableDesignPanel extends FormPanel<DesignMessage> {
 
   /** Design Table: read the table, then show it in the form. */
   private async initAlter(features: (typeof TABLE_FEATURES)[keyof typeof TABLE_FEATURES], logo: Init['logo'], schemas: string[]): Promise<void> {
-    const config = this.manager.get(this.connectionId);
+    const config = this.manager.getSql(this.connectionId);
     if (!config || !this.existing) return;
     try {
       const driver = await this.manager.getDriver(this.connectionId);
@@ -246,14 +246,14 @@ class TableDesignPanel extends FormPanel<DesignMessage> {
   private preview(design: TableDesign): { ok: boolean } {
     this.design = design;
     if (this.original) return { ok: this.previewAlter(design).ok };
-    const config = this.manager.get(this.connectionId);
+    const config = this.manager.getSql(this.connectionId);
     if (!config) return { ok: false };
     const errors = checkDesign(design, TABLE_FEATURES[config.type], config.type);
     let statements: string[] = [];
     if (!Object.keys(errors).length) {
       try {
         // Building the SQL needs no connection: a driver's SQL builders are pure.
-        statements = createDriver(config, undefined).createTableSql(design);
+        statements = createSqlDriver(config, undefined).createTableSql(design);
       } catch (err) {
         errors.name = errorMessage(err);
       }
@@ -274,7 +274,7 @@ class TableDesignPanel extends FormPanel<DesignMessage> {
 
   /** Design Table: the changes from the table as read, their SQL, and what they may do to the data. */
   private previewAlter(edited: TableDesign): { ok: boolean; statements: string[]; changes: DesignChange[] } {
-    const config = this.manager.get(this.connectionId);
+    const config = this.manager.getSql(this.connectionId);
     const original = this.original;
     if (!config || !original) return { ok: false, statements: [], changes: [] };
     const after = withServerFields({ ...edited, schema: original.schema, name: original.name }, original);
@@ -284,7 +284,7 @@ class TableDesignPanel extends FormPanel<DesignMessage> {
     let rebuild = false;
     if (changes.length) {
       try {
-        ({ statements, rebuild } = createDriver(config, undefined).alterTableSql(original, after, changes));
+        ({ statements, rebuild } = createSqlDriver(config, undefined).alterTableSql(original, after, changes));
       } catch (err) {
         errors.columns = errorMessage(err);
       }
@@ -328,7 +328,7 @@ class TableDesignPanel extends FormPanel<DesignMessage> {
   /** Design Table's Apply: re-read the table, refuse if it changed meanwhile, then run the ALTER SQL. */
   private async apply(edited: TableDesign): Promise<void> {
     if (this.running || !this.existing || !this.original) return;
-    const config = this.manager.get(this.connectionId);
+    const config = this.manager.getSql(this.connectionId);
     if (!config) return this.dispose();
     if (config.readOnly) {
       this.post({ type: 'status', state: 'error', text: `"${config.name}" is read-only, so DB Deck won’t change tables on it.` });
@@ -372,7 +372,7 @@ class TableDesignPanel extends FormPanel<DesignMessage> {
 
   private async create(design: TableDesign): Promise<void> {
     if (this.running) return;
-    const config = this.manager.get(this.connectionId);
+    const config = this.manager.getSql(this.connectionId);
     if (!config) return this.dispose();
     if (config.readOnly) {
       this.post({ type: 'status', state: 'error', text: `"${config.name}" is read-only, so DB Deck won’t create tables on it.` });

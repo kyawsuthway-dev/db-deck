@@ -65,7 +65,7 @@ export class SqlEditor implements vscode.Disposable {
 
   private async complete(doc: vscode.TextDocument, position: vscode.Position): Promise<vscode.CompletionItem[] | undefined> {
     const connectionId = this.queries.connectionFor(doc);
-    const config = connectionId ? this.manager.get(connectionId) : undefined;
+    const config = connectionId ? this.manager.getSql(connectionId) : undefined;
     if (!connectionId || !config) return undefined;
     const text = doc.getText();
     const offset = doc.offsetAt(position);
@@ -138,7 +138,7 @@ export class SqlEditor implements vscode.Disposable {
 
   private lenses(doc: vscode.TextDocument): vscode.CodeLens[] {
     const connectionId = this.queries.connectionFor(doc);
-    const config = connectionId ? this.manager.get(connectionId) : undefined;
+    const config = connectionId ? this.manager.getSql(connectionId) : undefined;
     if (!config) return [];
     return splitSqlRanges(doc.getText(), config.type)
       .slice(0, MAX_LENSES)
@@ -156,7 +156,7 @@ export class SqlEditor implements vscode.Disposable {
   /** Formats the range in the connection's dialect (generic SQL without one). Unparseable SQL is left as it is. */
   private async format(doc: vscode.TextDocument, range: vscode.Range, options: vscode.FormattingOptions): Promise<vscode.TextEdit[]> {
     const connectionId = this.queries.connectionFor(doc);
-    const type = connectionId ? this.manager.get(connectionId)?.type : undefined;
+    const type = connectionId ? this.manager.getSql(connectionId)?.type : undefined;
     const original = doc.getText(range);
     if (!original.trim()) return [];
     // Loaded on first use: sql-formatter is the slowest library to start (~70 ms), and most sessions never format.

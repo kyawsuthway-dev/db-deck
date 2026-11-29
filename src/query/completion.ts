@@ -1,7 +1,7 @@
 // What the SQL editor suggests at the cursor. Pure: no vscode, no I/O, so it can be tested in plain Node.
 // It reads just enough SQL to find table references and aliases; anything it doesn't understand simply gives
 // fewer suggestions.
-import type { DbType } from '../types';
+import type { SqlDbType } from '../types';
 
 /** A table named in a statement (`FROM s.orders AS o`). Names are unquoted. */
 export interface TableRef {
@@ -43,7 +43,7 @@ interface Token {
 }
 
 /** Splits a statement into names, quoted identifiers, strings and punctuation. Comments are skipped. */
-function tokenize(sql: string, dialect: DbType): Token[] {
+function tokenize(sql: string, dialect: SqlDbType): Token[] {
   const tokens: Token[] = [];
   const n = sql.length;
   let i = 0;
@@ -90,7 +90,7 @@ function tokenize(sql: string, dialect: DbType): Token[] {
 const isName = (t: Token | undefined) => !!t && (t.kind === 'quoted' || (t.kind === 'word' && !NOT_ALIAS.has(t.value.toLowerCase())));
 
 /** Tables named after FROM / JOIN / UPDATE / INTO (and comma lists after FROM), with their aliases. */
-export function tableReferences(statement: string, dialect: DbType): TableRef[] {
+export function tableReferences(statement: string, dialect: SqlDbType): TableRef[] {
   const tokens = tokenize(statement, dialect);
   const refs: TableRef[] = [];
   for (let i = 0; i < tokens.length; i++) {

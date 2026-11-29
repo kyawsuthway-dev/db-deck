@@ -137,6 +137,8 @@ export class QueryController implements vscode.Disposable {
   async newQuery(connectionId?: string, initialSql = ''): Promise<void> {
     connectionId ??= await this.pickConnection();
     if (!connectionId) return;
+    // SQL editors are for SQL connections only (menus already leave MongoDB and Redis out).
+    if (!this.manager.getSql(connectionId)) return;
     const doc = await vscode.workspace.openTextDocument({ language: 'sql', content: initialSql });
     await this.setConnection(doc, connectionId);
     const editor = await vscode.window.showTextDocument(doc);
@@ -164,7 +166,7 @@ export class QueryController implements vscode.Disposable {
     const connectionId = this.connectionFor(doc);
     if (!connectionId) return;
     const text = doc.getText();
-    const statement = statementAt(text, splitSqlRanges(text, this.manager.get(connectionId)!.type), offset);
+    const statement = statementAt(text, splitSqlRanges(text, this.manager.getSql(connectionId)!.type), offset);
     if (statement) await this.runSql(connectionId, statement.text);
   }
 
@@ -201,7 +203,7 @@ export class QueryController implements vscode.Disposable {
       sql = doc.getText(editor.selection);
     } else {
       const text = doc.getText();
-      const statement = statementAt(text, splitSqlRanges(text, this.manager.get(connectionId)!.type), doc.offsetAt(editor.selection.active));
+      const statement = statementAt(text, splitSqlRanges(text, this.manager.getSql(connectionId)!.type), doc.offsetAt(editor.selection.active));
       sql = statement?.text ?? '';
     }
     if (!sql.trim()) {
@@ -218,7 +220,7 @@ export class QueryController implements vscode.Disposable {
     const connectionId = this.connectionFor(doc);
     if (!connectionId) return undefined;
     const text = doc.getText();
-    const statement = statementAt(text, splitSqlRanges(text, this.manager.get(connectionId)!.type), offset);
+    const statement = statementAt(text, splitSqlRanges(text, this.manager.getSql(connectionId)!.type), offset);
     return statement ? { connectionId, sql: statement.text } : undefined;
   }
 
@@ -470,7 +472,7 @@ export class QueryController implements vscode.Disposable {
     }
     this.panel.showResults(token, title, results);
     this.ran.fire({ connectionId, sql, results, startedAt });
-    const type = this.manager.get(connectionId)?.type;
+    const type = this.manager.getSql(connectionId)?.type;
     if (type && splitSql(sql, type).some((st) => SCHEMA_CHANGE.test(stripLeadingComments(st)))) this.schemaChanged.fire(connectionId);
   }
 
@@ -541,7 +543,8 @@ export class QueryController implements vscode.Disposable {
     const key = doc.uri.toString();
     let id = doc.isUntitled ? this.untitled.get(key) : this.fileConnections()[key];
     if (!id) for (const resolve of this.linkResolvers) id ??= resolve(doc.uri);
-    return id && this.manager.get(id) ? id : undefined;
+    // Only SQL connections: a link to anything else (it can't run SQL) counts as none.
+    return id && this.manager.getSql(id) ? id : undefined;
   }
 
   private async setConnection(doc: vscode.TextDocument, connectionId: string): Promise<void> {
@@ -559,8 +562,9 @@ export class QueryController implements vscode.Disposable {
     return this.context.workspaceState.get<Record<string, string>>(FILE_CONNECTIONS_KEY, {});
   }
 
+  /** A SQL connection for an editor (MongoDB and Redis connections can't run SQL). */
   async pickConnection(): Promise<string | undefined> {
-    const connections = this.manager.list();
+    const connections = this.manager.listSql();
     if (connections.length === 0) {
       const add = await vscode.window.showInformationMessage('No database connections yet.', 'Add Connection');
       if (add) await vscode.commands.executeCommand('dbDeck.addConnection');

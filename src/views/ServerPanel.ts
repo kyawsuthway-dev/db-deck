@@ -44,7 +44,7 @@ export class ServerPanels implements vscode.Disposable {
   ) {}
 
   open(connectionId: string): void {
-    if (!this.manager.get(connectionId)) return;
+    if (!this.manager.getSql(connectionId)) return;
     this.panels.open(connectionId, () => new ServerPanel(this.extensionUri, this.manager, connectionId));
   }
 
@@ -64,11 +64,11 @@ class ServerPanel extends FormPanel<ServerMessage> {
     private readonly manager: ConnectionManager,
     private readonly connectionId: string,
   ) {
-    super(extensionUri, 'dbDeck.server', `Server: ${manager.get(connectionId)?.name ?? ''}`, 'serverView');
+    super(extensionUri, 'dbDeck.server', `Server: ${manager.getSql(connectionId)?.name ?? ''}`, 'serverView');
   }
 
   protected async onMessage(msg: Record<string, unknown>): Promise<void> {
-    const config = this.manager.get(this.connectionId);
+    const config = this.manager.getSql(this.connectionId);
     if (!config) return;
     const tools = SERVER_TOOLS[config.type];
     if (msg.type === 'ready') {
@@ -115,7 +115,7 @@ class ServerPanel extends FormPanel<ServerMessage> {
 
   /** Cancel Query / End Session, after a modal that names the session. Checked again here, not only in the page. */
   private async end(id: string, how: 'cancel' | 'terminate'): Promise<void> {
-    const config = this.manager.get(this.connectionId);
+    const config = this.manager.getSql(this.connectionId);
     if (!config || !SERVER_TOOLS[config.type].processes) return;
     if (how === 'cancel' && !SERVER_TOOLS[config.type].cancelQuery) return;
     if (config.readOnly) {

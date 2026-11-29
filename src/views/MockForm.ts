@@ -76,7 +76,7 @@ export class MockForms implements vscode.Disposable {
   ) {}
 
   open(connectionId: string, table: TableInfo): void {
-    if (!this.manager.get(connectionId) || table.kind !== 'table') return;
+    if (!this.manager.getSql(connectionId) || table.kind !== 'table') return;
     const key = `${connectionId}:${table.schema ?? ''}.${table.name}`;
     this.forms.open(key, () => new MockFormPanel(this.extensionUri, this.manager, connectionId, table));
   }
@@ -125,7 +125,7 @@ class MockFormPanel extends FormPanel<MockFormMessage> {
   }
 
   private async load(): Promise<void> {
-    const config = this.manager.get(this.connectionId);
+    const config = this.manager.getSql(this.connectionId);
     if (!config) return;
     const load = ++this.loads;
     this.post({ type: 'status', state: 'busy', text: 'Reading the table…' });
@@ -221,7 +221,7 @@ class MockFormPanel extends FormPanel<MockFormMessage> {
   }
 
   private async insert(rows: unknown, seed: unknown, columns: unknown): Promise<void> {
-    const config = this.manager.get(this.connectionId);
+    const config = this.manager.getSql(this.connectionId);
     const fail = (text: string, reload = false) => this.post({ type: 'status', state: 'error', text, reload });
     if (!config || !this.table || !this.design) return;
     if (config.readOnly) return fail(`"${config.name}" is read-only, so DB Deck won’t insert into it.`);

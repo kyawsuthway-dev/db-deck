@@ -1,6 +1,6 @@
 // Query plans from each database's EXPLAIN output, as one tree the Explain panel draws, plus the check that
 // a statement is read-only (Explain Analyze runs it). No `vscode`, no I/O, so it's smoke-tested in plain Node.
-import type { DbType } from '../types';
+import type { SqlDbType } from '../types';
 
 export interface PlanNode {
   /** The operation: "Hash Join", "Table scan on o", "SEARCH c USING …". */
@@ -234,7 +234,7 @@ function hint(root: PlanNode, make: (n: PlanNode) => string | undefined): PlanNo
 
 /** The statement without strings, quoted names and comments, so keywords inside them don't count. */
 /** The statement with strings, quoted names and comments blanked out, so keywords can be searched for. */
-export function codeOnly(sql: string, dialect: DbType): string {
+export function codeOnly(sql: string, dialect: SqlDbType): string {
   let out = '';
   for (let i = 0; i < sql.length; ) {
     const c = sql[i];
@@ -276,7 +276,7 @@ export function codeOnly(sql: string, dialect: DbType): string {
  * Whether Explain Analyze may run a statement: it executes it. Only SELECT / VALUES / TABLE, or a WITH that
  * changes nothing; SELECT … INTO (creates a table) isn't. Returns the reason when not.
  */
-export function readOnlyStatement(sql: string, dialect: DbType): { ok: true } | { ok: false; reason: string } {
+export function readOnlyStatement(sql: string, dialect: SqlDbType): { ok: true } | { ok: false; reason: string } {
   const problem = writes(sql, dialect, ['SELECT', 'VALUES', 'TABLE', 'WITH']);
   if (!problem) return { ok: true };
   const reason = {
@@ -296,7 +296,7 @@ export function readOnlyStatement(sql: string, dialect: DbType): { ok: true } | 
  */
 export function readingStatement(
   sql: string,
-  dialect: DbType,
+  dialect: SqlDbType,
   allowed = ['SELECT', 'WITH', 'DECLARE', 'SET', 'PRINT', 'IF', 'WHILE', 'BEGIN'],
 ): { ok: true } | { ok: false; reason: string } {
   const problem = writes(sql, dialect, allowed);
@@ -307,7 +307,7 @@ export function readingStatement(
 }
 
 /** Why a statement may write: its first word isn't one of `allowed`, it contains a writing keyword, or SELECT … INTO. */
-function writes(sql: string, dialect: DbType, allowed: string[]): { kind: 'first' | 'keyword' | 'into'; word?: string } | undefined {
+function writes(sql: string, dialect: SqlDbType, allowed: string[]): { kind: 'first' | 'keyword' | 'into'; word?: string } | undefined {
   const code = codeOnly(sql, dialect).trim().replace(/;\s*$/, '');
   const first = /^\(*\s*([A-Za-z]+)/.exec(code)?.[1]?.toUpperCase();
   if (!first || !allowed.includes(first)) return { kind: 'first', word: first };

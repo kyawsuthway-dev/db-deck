@@ -1,6 +1,6 @@
 import { splitSql } from '../query/splitSql';
 import type { RowLimit } from './index';
-import type { Cell, ChangeStatement, ColumnInfo, ColumnValue, DbType, DiagramForeignKey, DiagramTable, DumpCell, FilterOperator, ImportOptions, ImportResult, ImportRow, RowChange, RunOptions, SchemaDiagram, SchemaEntry, ScriptOptions, ScriptResult, StatementResult, TablePage } from '../types';
+import type { Cell, ChangeStatement, ColumnInfo, ColumnValue, DiagramForeignKey, DiagramTable, DumpCell, FilterOperator, ImportOptions, ImportResult, ImportRow, RowChange, RunOptions, SchemaDiagram, SchemaEntry, ScriptOptions, ScriptResult, SqlDbType, StatementResult, TablePage } from '../types';
 
 /** Rows kept per statement; the grid shows a "truncated" note beyond this. */
 export const MAX_ROWS = 10_000;
@@ -206,7 +206,7 @@ export function countFrom(result: StatementResult | undefined): string {
  * The filter box's condition, checked to be a single statement so `1=1; DROP TABLE t` never runs.
  * A trailing `;` is dropped. Returns undefined when nothing but whitespace or comments was typed.
  */
-export function filterCondition(where: string | undefined, dialect: DbType): string | undefined {
+export function filterCondition(where: string | undefined, dialect: SqlDbType): string | undefined {
   if (!where?.trim()) return undefined;
   const parts = splitSql(where, dialect);
   if (parts.length > 1) throw new Error('The filter must be a single condition. Remove the ";" that ends it early.');

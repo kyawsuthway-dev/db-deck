@@ -63,7 +63,7 @@ export class DiagramPanels implements vscode.Disposable {
    * schemas, ask which (a quick pick).
    */
   async open(connectionId: string, schema: string | undefined, ask: boolean): Promise<void> {
-    const config = this.manager.get(connectionId);
+    const config = this.manager.getSql(connectionId);
     if (!config) return;
     if (ask) {
       try {
@@ -132,7 +132,7 @@ class DiagramPanel extends FormPanel<DiagramMessage> {
 
   /** Where this schema's layout is kept: Switch Database changes `config.database`, so it's part of the key. */
   private get layoutKey(): string {
-    const config = this.manager.get(this.connectionId);
+    const config = this.manager.getSql(this.connectionId);
     return `${this.connectionId}\u0000${config?.database ?? ''}\u0000${this.schema ?? ''}`;
   }
 
@@ -171,7 +171,7 @@ class DiagramPanel extends FormPanel<DiagramMessage> {
   }
 
   private async read(): Promise<void> {
-    const config = this.manager.get(this.connectionId);
+    const config = this.manager.getSql(this.connectionId);
     if (!config) return;
     const token = ++this.load;
     this.post({ type: 'loading' });

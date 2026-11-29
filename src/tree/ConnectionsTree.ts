@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import type { ConnectionManager } from '../connectionManager';
 import { errorMessage } from '../drivers/common';
-import { DATABASE_SCOPE, TREE_LAYOUT, typeLabel } from '../drivers';
+import { DATABASE_SCOPE, DB_FAMILY, isSqlConnection, TREE_LAYOUT, typeLabel } from '../drivers';
 import { logoForType, logoUris } from '../logos';
 import { treeIcon } from '../treeIcons';
 import type { ColumnInfo, ConnectionConfig, DbObject, ObjectKind, SchemaEntry, TableInfo } from '../types';
@@ -245,9 +245,11 @@ export class ConnectionsTree implements vscode.TreeDataProvider<TreeNode> {
         item.iconPath =
           (logo && logoUris(this.extensionUri, logo, connected)) ||
           new vscode.ThemeIcon('database', connected ? new vscode.ThemeColor('charts.green') : undefined);
-        // connection[.connected][.server]: menus match with regexes (vscode-api.md).
-        // `.env` last, so saved-connection menus can require /^connection(\.connected)?(\.server)?$/.
-        item.contextValue = `connection${connected ? '.connected' : ''}${isServer(c) ? '.server' : ''}${c.source === 'env' ? '.env' : ''}`;
+        // connection[.connected][.server][.document|.keyvalue][.env]: menus match with regexes (vscode-api.md). The
+        // family segment (none for SQL) lets SQL-only menus leave MongoDB and Redis out; `.env` last, so saved-connection
+        // menus can require /^connection(\.connected)?(\.server)?(\.(document|keyvalue))?$/.
+        const family = DB_FAMILY[c.type] === 'sql' ? '' : `.${DB_FAMILY[c.type]}`;
+        item.contextValue = `connection${connected ? '.connected' : ''}${isServer(c) ? '.server' : ''}${family}${c.source === 'env' ? '.env' : ''}`;
         return withId(item, node);
       }
       case 'database': {
@@ -346,6 +348,8 @@ export class ConnectionsTree implements vscode.TreeDataProvider<TreeNode> {
       switch (node.kind) {
         case 'connection': {
           const c = node.config;
+          // MongoDB and Redis get their own tree in their phases; their drivers don't exist yet.
+          if (!isSqlConnection(c)) return [new MessageNode(`Browsing ${typeLabel(c.type)} isn’t available yet.`, '', `${node.treeId}/unavailable`, node)];
           // Connects here for every layout, so the green dot shows as soon as the connection is expanded.
           const driver = await this.manager.getDriver(c.id);
           switch (TREE_LAYOUT[c.type]) {

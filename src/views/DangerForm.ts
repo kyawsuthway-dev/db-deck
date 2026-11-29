@@ -38,7 +38,7 @@ export class DangerForms implements vscode.Disposable {
   ) {}
 
   open(action: DangerAction, connectionId: string, object: TableInfo): void {
-    const config = this.manager.get(connectionId);
+    const config = this.manager.getSql(connectionId);
     if (!config) return;
     if (config.readOnly) {
       void vscode.window.showErrorMessage(`"${config.name}" is read-only, so DB Deck won’t ${action} tables on it.`);
@@ -90,7 +90,7 @@ class DangerPanel extends FormPanel<DangerMessage> {
   }
 
   private async init(): Promise<void> {
-    const config = this.manager.get(this.connectionId);
+    const config = this.manager.getSql(this.connectionId);
     if (!config) return this.dispose();
     const features = TABLE_FEATURES[config.type];
     const kind = DB_KINDS.find((k) => k.type === config.type);
@@ -133,7 +133,7 @@ class DangerPanel extends FormPanel<DangerMessage> {
 
   private async run(typed: string): Promise<void> {
     if (this.running || this.done) return;
-    const config = this.manager.get(this.connectionId);
+    const config = this.manager.getSql(this.connectionId);
     if (!config) return this.dispose();
     if (config.readOnly) {
       this.post({ type: 'status', state: 'error', text: `"${config.name}" is read-only.` });

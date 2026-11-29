@@ -107,7 +107,7 @@ class RunScriptPanel extends FormPanel<ScriptMessage> {
         this.cancelled = true;
         return;
       case 'choose':
-        if (typeof msg.connectionId === 'string' && this.manager.get(msg.connectionId)) {
+        if (typeof msg.connectionId === 'string' && this.manager.getSql(msg.connectionId)) {
           this.chosen = msg.connectionId;
           await this.refresh();
         }
@@ -143,7 +143,7 @@ class RunScriptPanel extends FormPanel<ScriptMessage> {
       this.post({ type: 'status', state: 'error', text: `Couldn’t read ${path.basename(this.file.fsPath)}: ${errorMessage(err)}` });
       return;
     }
-    const connections = this.manager.list().map((c) => {
+    const connections = this.manager.listSql().map((c) => {
       const kind = DB_KINDS.find((k) => k.type === c.type);
       return {
         id: c.id,
@@ -156,7 +156,7 @@ class RunScriptPanel extends FormPanel<ScriptMessage> {
     // The editor's linked connection is preselected; the user can pick another.
     const doc = this.openDocument();
     const linked = doc ? this.queries.connectionFor(doc) : undefined;
-    if (!this.chosen || !this.manager.get(this.chosen)) this.chosen = linked;
+    if (!this.chosen || !this.manager.getSql(this.chosen)) this.chosen = linked;
     this.post({
       type: 'init',
       fileName: path.basename(this.file.fsPath),
@@ -171,7 +171,7 @@ class RunScriptPanel extends FormPanel<ScriptMessage> {
   /** Reads and analyzes the file for the chosen connection, and tells the form what Run will do. */
   private async refresh(): Promise<{ analysis: ScriptAnalysis } | undefined> {
     if (this.running || !this.chosen) return undefined;
-    const config = this.manager.get(this.chosen);
+    const config = this.manager.getSql(this.chosen);
     if (!config) return undefined;
     let text: string;
     let size: number;
@@ -229,7 +229,7 @@ class RunScriptPanel extends FormPanel<ScriptMessage> {
 
   private async run(connectionId: string): Promise<void> {
     if (this.running) return;
-    const config = this.manager.get(connectionId);
+    const config = this.manager.getSql(connectionId);
     if (!config) return;
     this.chosen = connectionId;
     // Read and analyze again: what runs is exactly what the notes describe now.

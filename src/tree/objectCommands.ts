@@ -55,7 +55,7 @@ export class ObjectCommands {
       const columns = await driver.listColumns(node.table);
       // Tables in the default schema are written without it, as people usually do.
       const name = node.table.schema ? this.qualified(driver, node.object) : driver.filterIdentifier(node.table.name);
-      const type = this.manager.get(node.connectionId)?.type;
+      const type = this.manager.getSql(node.connectionId)?.type;
       const sql = buildTemplate(kind, name, columns, (c) => driver.filterIdentifier(c), type ? SQL_DIALECTS[type].rowLimit : 'limit');
       await this.queries.newQuery(node.connectionId, sql);
     } catch (err) {
@@ -123,7 +123,7 @@ export class ObjectCommands {
   }
 
   async findObject(): Promise<void> {
-    const connections = this.manager.list().filter((c) => this.manager.isConnected(c.id));
+    const connections = this.manager.listSql().filter((c) => this.manager.isConnected(c.id));
     if (!connections.length) {
       void vscode.window.showInformationMessage('Find Object searches open connections. Expand a connection in the Connections view first.');
       return;
