@@ -78,4 +78,5 @@ If code is about to `switch` on `config.type` outside `src/drivers/`, stop: that
 - TypeScript strict. No `any` except at VS Code's untyped command-argument boundary.
 - 2-space indent, single quotes, semicolons, trailing commas — match the existing files.
 - Comments explain *why* (a constraint, a gotcha), not what the next line does.
+- Comments stand on their own: no references to planning documents, phase numbers or decision codes, which readers of the code don't have. Say the reason itself.
 - User-facing messages are plain and actionable; driver errors go through `errorMessage()` from `drivers/common.ts`.
