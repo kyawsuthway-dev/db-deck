@@ -1,6 +1,7 @@
 // Connection strings: pasted into the connection form, or read from a project's .env (DATABASE_URL).
 // Shared by the extension and the webview, so no `vscode`, no Node and no DOM (architecture.md).
 // The result only fills in settings; the extension checks them like anything else.
+import { formatMongoOptions, MONGO_OPTIONS } from './mongoOptions';
 
 export interface ParsedConnectionString {
   /** A DbKind label: SQLite, PostgreSQL, MySQL, MariaDB, SQL Server, Azure SQL or Oracle. */
@@ -19,6 +20,14 @@ export interface ParsedConnectionString {
   signIn?: 'password' | 'entra-account' | 'entra-default';
   /** Oracle: `database` is a SID (from a descriptor's `(SID=…)`), not a service name. */
   sid?: boolean;
+  /** MongoDB: a `mongodb+srv://` URL (the host is a DNS SRV name, no port). */
+  srv?: boolean;
+  /** MongoDB: `authSource`. */
+  authSource?: string;
+  /** MongoDB: the URL's other options DB Deck supports, as a query string (shared/mongoOptions.ts). */
+  options?: string;
+  /** MongoDB: what was left out (more than one host, unsupported options), for the form's hint. */
+  dropped?: string[];
 }
 
 const SCHEMES: Record<string, string> = {
@@ -47,6 +56,7 @@ export function parseConnectionString(text: string): ParsedConnectionString | st
   if (sqlite !== undefined) return sqlite ? { kind: 'SQLite', filePath: sqlite } : 'The SQLite URL has no file path.';
   if (ADO_NET.test(t)) return parseAdoNet(t);
   if (/^\(\s*DESCRIPTION\s*=/i.test(t)) return parseDescriptor(t);
+  if (/^mongodb(\+srv)?:\/\//i.test(t)) return parseMongoUrl(t);
   const easy = EASY_CONNECT.exec(t);
   if (easy) {
     const [, user, password, host, port, service] = easy;
@@ -54,7 +64,7 @@ export function parseConnectionString(text: string): ParsedConnectionString | st
   }
   const scheme = /^([a-z]+):\/\//i.exec(t)?.[1]?.toLowerCase();
   const kind = scheme ? SCHEMES[scheme] : undefined;
-  if (!kind) return 'Use a postgres://, mysql://, mariadb://, sqlserver://, oracle:// or SQLite (file:) URL, a SQL Server connection string (Server=…;Database=…), or Oracle’s host:1521/service.';
+  if (!kind) return 'Use a postgres://, mysql://, mariadb://, sqlserver://, oracle://, mongodb:// or SQLite (file:) URL, a SQL Server connection string (Server=…;Database=…), or Oracle’s host:1521/service.';
   let url: URL;
   try {
     url = new URL(t);
@@ -86,6 +96,56 @@ export function parseConnectionString(text: string): ParsedConnectionString | st
   if (kind === 'SQL Server' && result.host?.endsWith('.database.windows.net')) result.kind = 'Azure SQL';
   if (scheme === 'tcps') result.ssl = 'require';
   else if (scheme === 'tcp') result.ssl = 'off';
+  return result;
+}
+
+/**
+ * `mongodb://user:password@host:27017,host2/db?replicaSet=rs0&authSource=admin` or `mongodb+srv://…@cluster.example.net`.
+ * Parsed by hand: a list of hosts isn't a URL `new URL()` accepts. DB Deck connects to one host (the first; the
+ * replica set is found from it); options outside the supported list are left out and named in `dropped`.
+ */
+function parseMongoUrl(text: string): ParsedConnectionString | string {
+  const m = /^mongodb(\+srv)?:\/\/(?:([^:@/]*)(?::([^@/]*))?@)?([^/?#]+)(?:\/([^?#]*))?(?:\?([^#]*))?$/i.exec(text);
+  if (!m) return 'This isn’t a valid mongodb:// URL.';
+  const [, srv, user, password, hostList, database, query] = m;
+  const decode = (s: string) => {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  };
+  const result: ParsedConnectionString = { kind: 'MongoDB', dropped: [] };
+  const hosts = hostList.split(',');
+  const first = /^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/.exec(hosts[0]);
+  if (!first) return 'The URL’s host isn’t valid.';
+  result.host = first[1].replace(/^\[(.*)\]$/, '$1');
+  if (first[2] && !srv) result.port = first[2];
+  if (hosts.length > 1) result.dropped!.push(`the other hosts (${hosts.slice(1).join(', ')}): DB Deck finds them from the first`);
+  if (srv) result.srv = true;
+  if (user) result.user = decode(user);
+  if (password) result.password = decode(password);
+  if (database) result.database = decode(database);
+  const kept: Record<string, string> = {};
+  let tls: boolean | undefined;
+  let insecure = false;
+  for (const part of (query ?? '').split('&').filter(Boolean)) {
+    const eq = part.indexOf('=');
+    const name = decode(eq === -1 ? part : part.slice(0, eq));
+    const value = decode(eq === -1 ? '' : part.slice(eq + 1));
+    if (name === 'tls' || name === 'ssl') tls = value === 'true';
+    else if (name === 'tlsAllowInvalidCertificates' || name === 'tlsInsecure') insecure = value === 'true';
+    else if (name === 'authSource') result.authSource = value;
+    else if (name === 'appName' || name === 'w' || name === 'retryReads' || name === 'connectTimeoutMS' || name === 'serverSelectionTimeoutMS') continue;
+    else if (MONGO_OPTIONS[name] && !MONGO_OPTIONS[name](value)) kept[name] = value;
+    else result.dropped!.push(name);
+  }
+  // mongodb+srv turns TLS on unless the URL turns it off.
+  if (tls ?? !!srv) result.ssl = insecure ? 'no-verify' : 'require';
+  else if (tls === false) result.ssl = 'off';
+  const options = formatMongoOptions(kept);
+  if (options) result.options = options;
+  if (!result.dropped!.length) delete result.dropped;
   return result;
 }
 

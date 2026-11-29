@@ -2,6 +2,7 @@
 // so it can be smoke-tested in plain Node. The form is a webview, so its messages are untrusted
 // (webview.md): every field is checked here, never only in the form.
 import * as path from 'path';
+import { formatMongoOptions, parseMongoOptions } from '../shared/mongoOptions';
 import type { ConnectionConfig, ConnectionScope, DbType, OraclePrivilege, SignIn, SshConfig, SslMode } from '../types';
 
 /** Everything the form edits, as the form holds it (text inputs are strings). */
@@ -37,6 +38,12 @@ export interface FormValues {
   privilege: string;
   /** Oracle: 'service' (the Database field is a service name) or 'sid'. */
   target: string;
+  /** MongoDB: the host is a DNS SRV name (`mongodb+srv://`). */
+  srv: boolean;
+  /** MongoDB: the database the user signs in to. */
+  authSource: string;
+  /** MongoDB: more connection-string options (shared/mongoOptions.ts). */
+  options: string;
 }
 
 /** What the form needs to know about each database kind (sent to the webview, so it needs no registry). */
@@ -72,6 +79,10 @@ export interface KindInfo {
   privileges: OraclePrivilege[];
   /** Through SSH the driver listens on a 127.0.0.1 port (DbKind.sshLocalPort). */
   sshLocalPort: boolean;
+  /** The server may run without sign-in, so User is optional (DbKind.userOptional). */
+  userOptional: boolean;
+  /** MongoDB's fields: SRV, Auth database, Options (DbKind.mongoFields). */
+  mongo: boolean;
 }
 
 export type FieldErrors = Partial<Record<keyof FormValues, string>>;
@@ -107,8 +118,9 @@ const DESCRIPTOR_SYNTAX = /[()=]/;
 const STRING_FIELDS = [
   'kind', 'name', 'folder', 'scope', 'host', 'port', 'user', 'password', 'database', 'ssl', 'filePath',
   'sshHost', 'sshPort', 'sshUser', 'sshAuth', 'sshKeyPath', 'sshSecret', 'instance', 'signIn', 'privilege', 'target',
+  'authSource', 'options',
 ] as const;
-const BOOLEAN_FIELDS = ['sshEnabled', 'readOnly'] as const;
+const BOOLEAN_FIELDS = ['sshEnabled', 'readOnly', 'srv'] as const;
 
 /** The form's values from an untrusted message, or undefined if it isn't shaped like FormValues. */
 export function readValues(raw: unknown): FormValues | undefined {
@@ -151,6 +163,9 @@ export function initialValues(kind: KindInfo, existing?: Omit<ConnectionConfig, 
     signIn: c?.signIn ?? kind.signIns[0] ?? 'password',
     privilege: c?.privilege ?? '',
     target: c?.sid ? 'sid' : 'service',
+    srv: !!c?.srv,
+    authSource: c?.authSource ?? (kind.mongo ? 'admin' : ''),
+    options: c?.options ?? '',
   };
 }
 
@@ -194,11 +209,22 @@ export function checkForm(v: FormValues, ctx: FormContext): CheckedForm {
   const user = withPassword ? v.user.trim() : '';
   if (!host) errors.host = 'Required.';
   const port = portNumber(v.port);
+  // MongoDB SRV: the servers and their ports come from DNS.
+  const srv = kind.mongo && v.srv;
   // A named instance's port comes from SQL Browser, so the port field may stay as it is.
-  if (port === undefined && !instance) errors.port = 'A port between 1 and 65535.';
+  if (port === undefined && !instance && !srv) errors.port = 'A port between 1 and 65535.';
+  if (srv && v.sshEnabled) errors.srv = 'An SRV name can’t be reached through an SSH tunnel (the server list comes from DNS): use one server’s host and port.';
+  const authSource = kind.mongo ? v.authSource.trim() : '';
+  if (kind.mongo && /[\s/\\."$*<>:|?]/.test(authSource)) errors.authSource = 'A database name (no spaces, dots or / \\ " $ * < > : | ?).';
+  let options = '';
+  if (kind.mongo) {
+    const parsed = parseMongoOptions(v.options);
+    if ('error' in parsed) errors.options = parsed.error;
+    else options = formatMongoOptions(parsed.options);
+  }
   if (instance && !INSTANCE_NAME.test(instance)) errors.instance = 'An instance name: up to 16 letters, digits or _ (like SQLEXPRESS).';
   if (instance && v.sshEnabled && kind.network) errors.instance = 'A named instance can’t be found through an SSH tunnel. Use its port instead.';
-  if (withPassword && !user) errors.user = 'Required.';
+  if (withPassword && !user && !kind.userOptional) errors.user = 'Required.';
   if (kind.database === 'required' && !database) errors.database = 'Required.';
   if (!Object.prototype.hasOwnProperty.call(SSL_MODES, v.ssl) || !kind.sslModes.includes(v.ssl as SslMode)) errors.ssl = 'Choose an encryption setting.';
   const privilege = kind.privileges.includes(v.privilege as OraclePrivilege) ? (v.privilege as OraclePrivilege) : undefined;
@@ -245,6 +271,9 @@ export function checkForm(v: FormValues, ctx: FormContext): CheckedForm {
       ...(signIn && signIn !== 'password' ? { signIn } : {}),
       ...(privilege ? { privilege } : {}),
       ...(sid ? { sid: true } : {}),
+      ...(srv ? { srv: true } : {}),
+      ...(authSource && user ? { authSource } : {}),
+      ...(options ? { options } : {}),
       ...(ssh ? { ssh } : {}),
     },
     scope,

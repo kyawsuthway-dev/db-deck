@@ -70,8 +70,32 @@ services:
       - ./docker/seed/oracle.sql:/container-entrypoint-initdb.d/seed.sql:ro
       - oradata:/opt/oracle/oradata
 
+  # MongoDB 8 (opt-in, `task up:mongo`, compose profile "mongo"): a one-member replica set (rs0), so transactions
+  # work. User root / DbDeck-mongo-2026 (auth database admin), or reader / reader (read on `sample` only); database
+  # `sample` from docker/seed/mongo.js. TLS is on offer with a self-signed certificate (docker/mongo/start.sh).
+  # The member is named localhost:27017, so connections from VS Code find it; from other containers use
+  # directConnection=true.
+  mongo:
+    image: mongo:8
+    profiles: ["mongo"]
+    entrypoint: ["bash", "/docker/start.sh"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: DbDeck-mongo-2026
+    ports:
+      - "27017:27017"
+    volumes:
+      - ./docker/mongo/start.sh:/docker/start.sh:ro
+      - ./docker/seed/mongo.js:/docker-entrypoint-initdb.d/seed.js:ro
+      - mongodata:/data/db
+    healthcheck:
+      # Starts the replica set the first time (the seed ran without it), then reports it.
+      test: ["CMD", "mongosh", "--quiet", "-u", "root", "-p", "DbDeck-mongo-2026", "--eval", "try { rs.status().ok } catch (e) { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'localhost:27017' }] }).ok }"]
+      interval: 5s
+      start_period: 30s
+
   # Test SSH server, for the SSH tunnel. Log in as dbdeck/dbdeck at localhost:2222;
-  # through it, the databases are postgres:5432, mysql:3306, sqlserver:1433 and oracle:1521.
+  # through it, the databases are postgres:5432, mysql:3306, sqlserver:1433, oracle:1521 and mongo:27017.
   sshd:
     build: ./docker/sshd
     ports:
@@ -82,3 +106,4 @@ volumes:
   mysqldata:
   mssqldata:
   oradata:
+  mongodata:

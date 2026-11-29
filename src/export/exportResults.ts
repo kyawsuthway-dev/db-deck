@@ -3,6 +3,9 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import type { ConnectionManager } from '../connectionManager';
 import { errorMessage } from '../drivers/common';
+import type { CollectionSource } from '../document/collectionView';
+import { documentGrid } from '../document/grid';
+import { canonicalJson } from '../document/values';
 import type { QueryController, TableViewSource } from '../query/runQuery';
 import type { Cell, Driver, StatementResult } from '../types';
 import type { CopyFormat, ResultsPanel, ResultsRequest } from '../views/ResultsPanel';
@@ -11,6 +14,8 @@ import { FileOut } from './fileOut';
 import { readAllRows } from './readAll';
 
 const EXTENSIONS: Record<ExportFormat, string> = { csv: 'csv', json: 'json', sql: 'sql' };
+/** Documents read per round trip for Export → All matching documents. */
+const EXPORT_BATCH = 1000;
 /** Longest value the detail pane may put on the clipboard (characters); a backstop for untrusted input. */
 const MAX_COPY_VALUE = 50_000_000;
 
@@ -41,6 +46,11 @@ export class ResultsExporter implements vscode.Disposable {
     const shown = this.panel.lastResults();
     const result = Number.isSafeInteger(request.index) ? shown?.results[request.index] : undefined;
     if (!shown || !result || result.error || !result.columns.length) return;
+    const collection = shown.table?.document ? this.queries.currentCollection() : undefined;
+    if (collection) {
+      await this.exportCollection(request, result, collection);
+      return;
+    }
     const view = shown.table ? this.queries.currentTableView() : undefined;
     // Hidden columns are left out; without a list (older webview state), every column is exported.
     const all = result.columns.map((_, i) => i);
@@ -120,6 +130,108 @@ export class ResultsExporter implements vscode.Disposable {
     }
   }
 
+  /**
+   * A MongoDB collection: CSV with strings bare (decision M2a) or JSON as canonical Extended JSON documents with the
+   * visible fields (exact types, `mongoimport` reads it); the current page or every matching document.
+   */
+  private async exportCollection(request: Extract<ResultsRequest, { type: 'export' }>, result: StatementResult, source: CollectionSource): Promise<void> {
+    const indexes = request.columns === undefined ? result.columns.map((_, i) => i) : columnIndexes(request.columns, result.columns.length);
+    if (!indexes) return;
+    const columns = indexes.map((i) => result.columns[i]);
+    const picked = await vscode.window.showQuickPick(
+      [
+        { label: 'CSV', description: 'Comma-separated; strings without quotes, other values in mongosh notation', format: 'csv' as const },
+        { label: 'JSON', description: 'Extended JSON documents (types kept exactly, mongoimport reads it)', format: 'json' as const },
+      ],
+      { title: 'Export Documents', placeHolder: 'Format', ignoreFocusOut: true },
+    );
+    if (!picked) return;
+    const scope = await vscode.window.showQuickPick(
+      [
+        { label: `Current page (${source.docs.length.toLocaleString()} documents)`, all: false },
+        { label: 'All matching documents', description: source.filter ? 'with the filter' : undefined, all: true },
+      ],
+      { title: 'Export Documents', placeHolder: 'Which documents?', ignoreFocusOut: true },
+    );
+    if (!scope) return;
+    const folder = vscode.workspace.workspaceFolders?.[0]?.uri ?? vscode.Uri.file(os.homedir());
+    const uri = await vscode.window.showSaveDialog({
+      defaultUri: vscode.Uri.joinPath(folder, `${source.collection}.${picked.format}`),
+      filters: { [picked.format.toUpperCase()]: [picked.format] },
+      saveLabel: 'Export',
+      title: 'Export Documents',
+    });
+    if (!uri) return;
+    if (uri.scheme !== 'file') {
+      void vscode.window.showErrorMessage('DB Deck can only export to a file on this machine.');
+      return;
+    }
+    const visible = new Set(columns);
+    const json = picked.format === 'json';
+    const csv = streamFormat('csv');
+    let first = true;
+    const start = () => (json ? '[\n' : csv.start(columns));
+    const end = () => (json ? '\n]\n' : csv.end());
+    const write = (docs: Record<string, unknown>[]): string => {
+      if (json) {
+        return docs
+          .map((d) => {
+            const text = `${first ? '' : ',\n'}  ${canonicalJson(Object.fromEntries(Object.entries(d).filter(([k]) => visible.has(k))))}`;
+            first = false;
+            return text;
+          })
+          .join('');
+      }
+      // Cells by field name, so a later batch's own field order doesn't matter.
+      const grid = documentGrid(docs);
+      return csv.rows(grid.plain.map((row) => columns.map((c) => row[grid.columns.indexOf(c)] ?? null)));
+    };
+    try {
+      const count = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `Exporting ${source.collection}`, cancellable: true },
+        async (progress, token) => {
+          const out = new FileOut(uri.fsPath);
+          try {
+            await out.write(start());
+            let n = 0;
+            if (!scope.all) {
+              await out.write(write(source.docs));
+              n = source.docs.length;
+            } else {
+              const driver = await this.manager.getDocumentDriver(source.connectionId);
+              for (let skip = 0; ; skip += EXPORT_BATCH) {
+                if (token.isCancellationRequested) break;
+                const docs = await driver.find(source.database, source.collection, { filter: source.filter, sort: source.sort, skip, limit: EXPORT_BATCH });
+                await out.write(write(docs));
+                n += docs.length;
+                progress.report({ message: `${n.toLocaleString()} documents` });
+                if (docs.length < EXPORT_BATCH) break;
+              }
+            }
+            if (token.isCancellationRequested) {
+              await out.discard();
+              return undefined;
+            }
+            await out.write(end());
+            await out.close();
+            return n;
+          } catch (err) {
+            await out.discard();
+            throw err;
+          }
+        },
+      );
+      if (count === undefined) {
+        void vscode.window.showInformationMessage('Export cancelled.');
+        return;
+      }
+      const open = await vscode.window.showInformationMessage(`Exported ${count.toLocaleString()} document${count === 1 ? '' : 's'} to ${path.basename(uri.fsPath)}.`, 'Open File');
+      if (open) await vscode.commands.executeCommand('vscode.open', uri);
+    } catch (err) {
+      void vscode.window.showErrorMessage(`Export failed: ${errorMessage(err)}`);
+    }
+  }
+
   /** Streams every matching row to the file. Returns the row count, or undefined if cancelled. */
   private writeAllRows(file: string, format: ExportFormat, driver: Driver, view: TableViewSource, columns: string[], indexes: number[]) {
     return vscode.window.withProgress(
@@ -166,8 +278,14 @@ export class ResultsExporter implements vscode.Disposable {
     if (!indexes || !request.rows.every(validRow)) return;
 
     const columns = indexes.map((i) => result.columns[i]);
-    const rows = pickColumns(request.rows.map((r) => result.rows[r]), indexes);
-    const text = formatCopy(request.format, columns, rows);
+    // A MongoDB collection copies strings bare (decision M2a), and Copy as JSON gives Extended JSON documents.
+    const collection = request.index === 0 && this.panel.lastResults()?.table?.document ? this.queries.currentCollection() : undefined;
+    const source = collection && collection.plain.length === result.rows.length ? collection.plain : result.rows;
+    const rows = pickColumns(request.rows.map((r) => source[r]), indexes);
+    const text =
+      collection && request.format === 'json'
+        ? `[\n${request.rows.map((r) => `  ${canonicalJson(Object.fromEntries(Object.entries(collection.docs[r] ?? {}).filter(([k]) => columns.includes(k))))}`).join(',\n')}\n]`
+        : formatCopy(request.format, columns, rows);
     if (text === undefined) return;
     await vscode.env.clipboard.writeText(text);
     const cells = rows.length * columns.length;

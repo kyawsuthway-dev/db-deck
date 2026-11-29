@@ -49,7 +49,9 @@ export function suggestionsAt(text: string, caret: number, hints: FilterHints, f
     const columns = hints.columns.map((c) => ({ label: c.name, detail: c.type, insert: `${c.insert} ` }));
     const starts = columns.filter((c) => c.label.toLowerCase().startsWith(typed));
     const contains = typed ? columns.filter((c) => !starts.includes(c) && c.label.toLowerCase().includes(typed)) : [];
-    items = [...starts, ...contains, ...KEYWORDS.filter((k) => k.label.toLowerCase().startsWith(typed))];
+    // MongoDB's Filter box suggests its operators ($gt, $in…) as typed, instead of AND / OR / NOT.
+    const keywords = hints.keywords ? hints.keywords.map((k) => ({ label: k, insert: k })) : KEYWORDS;
+    items = [...starts, ...contains, ...keywords.filter((k) => k.label.toLowerCase().startsWith(typed))];
   }
 
   // A word that's already complete (the only match is exactly what's typed) needs no list.

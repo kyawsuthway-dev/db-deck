@@ -7,7 +7,11 @@ import { defaultServerName } from '../connectionForm/fields';
 import type { ConnectionConfig, SslMode } from '../types';
 
 /** Where in the .env a connection came from; part of its id, so keep the values stable. */
-export type EnvSource = 'DB_*' | 'DB_URL' | 'DATABASE_URL';
+export type EnvSource = 'DB_*' | 'DB_URL' | 'DATABASE_URL' | MongoUrlKey;
+
+/** Keys that hold a MongoDB connection string in Node, Python and PHP projects. */
+const MONGO_URL_KEYS = ['MONGODB_URI', 'MONGODB_URL', 'MONGO_URI', 'MONGO_URL'] as const;
+type MongoUrlKey = (typeof MONGO_URL_KEYS)[number];
 
 export interface DetectedConnection {
   source: EnvSource;
@@ -33,6 +37,8 @@ const LARAVEL_DATABASE = 'laravel';
 
 export function detectConnections(env: Map<string, string>, opts: DetectOptions): DetectedConnection[] {
   const found: DetectedConnection[] = [];
+  /** Keys a Laravel connection already read, so they aren't listed again on their own. */
+  const used = new Set<string>();
   const get = (key: string) => {
     const v = env.get(key);
     return v === undefined || v === '' ? undefined : v;
@@ -44,8 +50,21 @@ export function detectConnections(env: Map<string, string>, opts: DetectOptions)
   const dbUrl = get('DB_URL');
   if (laravelKind) {
     const fromUrl = dbUrl ? fromConnectionString(dbUrl, 'DB_URL', opts) : undefined;
+    // mongodb/laravel-mongodb: the DSN in MONGODB_URI (older: DB_DSN), the database in MONGODB_DATABASE (DB_DATABASE).
+    const mongoKey = laravelKind.mongoFields ? (['MONGODB_URI', 'DB_DSN'] as const).find((k) => get(k)) : undefined;
+    const fromDsn = mongoKey ? fromConnectionString(get(mongoKey)!, 'DB_*', opts) : undefined;
     if (fromUrl && fromUrl.config.type === laravelKind.type) {
       found.push({ ...fromUrl, source: 'DB_*', keys: ['DB_CONNECTION', 'DB_URL'] });
+    } else if (fromDsn && fromDsn.config.type === laravelKind.type) {
+      used.add(mongoKey!);
+      const databaseKey = (['MONGODB_DATABASE', 'DB_DATABASE'] as const).find((k) => get(k));
+      const database = databaseKey ? get(databaseKey)! : fromDsn.config.database;
+      found.push({
+        ...fromDsn,
+        source: 'DB_*',
+        keys: ['DB_CONNECTION', mongoKey!, ...(databaseKey ? [databaseKey] : [])],
+        config: { ...fromDsn.config, ...(database ? { database } : {}), name: defaultServerName(fromDsn.config.user || undefined, fromDsn.config.host, database) },
+      });
     } else if (laravelKind.type === 'sqlite') {
       const file = get('DB_DATABASE') ?? path.join('database', 'database.sqlite');
       const filePath = resolveFile(file, [opts.dir], opts);
@@ -89,6 +108,14 @@ export function detectConnections(env: Map<string, string>, opts: DetectOptions)
     if (fromUrl) found.push(fromUrl);
   }
 
+  // MongoDB's usual keys; only a mongodb:// or mongodb+srv:// value counts.
+  for (const key of MONGO_URL_KEYS) {
+    const value = get(key);
+    if (used.has(key) || !value || !/^mongodb(\+srv)?:\/\//i.test(value)) continue;
+    const fromUrl = fromConnectionString(value, key, opts);
+    if (fromUrl) found.push(fromUrl);
+  }
+
   // The same database described twice (DB_* and DATABASE_URL) is shown once.
   return found.filter((c, i) => found.findIndex((o) => sameTarget(o.config, c.config)) === i);
 }
@@ -107,6 +134,8 @@ function fromConnectionString(url: string, source: EnvSource, opts: DetectOption
   const host = parsed.host || 'localhost';
   const port = portOf(parsed.port) ?? kind.defaultPort ?? 0;
   const user = parsed.user ?? kind.defaultUser ?? '';
+  // MongoDB: the user signs in to authSource; without one, to the URL's database, as the driver does.
+  const authSource = kind.mongoFields && user ? (parsed.authSource ?? parsed.database ?? 'admin') : undefined;
   return {
     source,
     keys,
@@ -120,6 +149,9 @@ function fromConnectionString(url: string, source: EnvSource, opts: DetectOption
       ssl: parsed.ssl ?? kind.defaultSsl ?? 'off',
       ...(parsed.instance ? { instance: parsed.instance } : {}),
       ...(parsed.signIn && parsed.signIn !== 'password' ? { signIn: parsed.signIn } : {}),
+      ...(parsed.srv ? { srv: true } : {}),
+      ...(authSource ? { authSource } : {}),
+      ...(parsed.options ? { options: parsed.options } : {}),
     },
     password: parsed.password,
   };
