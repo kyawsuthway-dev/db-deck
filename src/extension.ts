@@ -232,6 +232,13 @@ export function activate(context: vscode.ExtensionContext) {
       return queries.collections.open(node.connectionId, node.database, node.info.name, node.info.kind === 'view', node.system);
     }),
     command('openDocument', () => panel.requestDocument()),
+    command('insertDocument', (node?: CollectionNode) =>
+      queries.collections.insertDocument(
+        node instanceof CollectionNode
+          ? { connectionId: node.connectionId, database: node.database, collection: node.info.name, isView: node.info.kind === 'view', system: node.system }
+          : undefined,
+      ),
+    ),
     // ▶ Run CodeLens: the document and the statement's offset (see SqlEditor).
     command('runStatement', (uri?: unknown, offset?: unknown) => queries.runStatementAt(uri, offset)),
     // Quick tools.
