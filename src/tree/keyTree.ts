@@ -185,8 +185,9 @@ export async function keyChildren(listings: KeyListings, node: KeyTreeNode): Pro
   return children;
 }
 
-function ancestorDatabase(node: KeyFolderNode): RedisDatabaseNode {
-  let n: RedisDatabaseNode | KeyFolderNode = node;
+/** The database a key or folder is in. */
+export function ancestorDatabase(node: KeyFolderNode | KeyNode): RedisDatabaseNode {
+  let n: RedisDatabaseNode | KeyFolderNode = node.parent;
   while (n.kind === 'keyFolder') n = n.parent;
   return n;
 }

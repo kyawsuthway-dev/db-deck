@@ -1,5 +1,7 @@
 // The Connections tree's key folders (phase 4, decision R4): loaded key names grouped by a separator (`:` unless
-// `dbDeck.redis.keySeparator` says otherwise). Pure, so it's tested in plain Node.
+// `dbDeck.redis.keySeparator` says otherwise), TTL text, and the key view's header line. Pure, so it's tested in
+// plain Node.
+import type { KeyContent } from '../types';
 
 export interface KeyLevel {
   /** Folders directly under the prefix: their name and how many loaded keys they hold. */
@@ -37,4 +39,21 @@ export function ttlText(ttlMs: number): string {
   const m = Math.floor((s % 3600) / 60);
   const parts = d ? [`${d}d`, h ? `${h}h` : ''] : h ? [`${h}h`, m ? `${m}m` : ''] : m ? [`${m}m`, s % 60 ? `${s % 60}s` : ''] : [`${s}s`];
   return `TTL ${parts.filter(Boolean).join(' ')}`;
+}
+
+/** `hash · 12,000 fields, first 10,000 shown · TTL 3d 2h · 1.2 MB` */
+export function header(c: KeyContent): string {
+  const unit: Record<string, string> = { string: 'byte', hash: 'field', set: 'member', zset: 'member', list: 'element', stream: 'entry' };
+  const n = c.length;
+  const plural = (word: string, k: number) => (k === 1 ? word : word === 'entry' ? 'entries' : `${word}s`);
+  const size = n === undefined || !unit[c.type] ? '' : `${n.toLocaleString('en-US')} ${plural(unit[c.type], n)}${c.truncated ? `, first ${c.rows.length.toLocaleString('en-US')} shown` : ''}`;
+  return [c.type === 'ReJSON-RL' ? 'JSON (RedisJSON)' : c.type, size, ttlText(c.ttlMs) || (c.ttlMs === -1 ? 'no TTL' : ''), c.memory !== undefined ? `${bytes(c.memory)} in memory` : '']
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function bytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
