@@ -1,4 +1,4 @@
-// A Redis key's value in the Results panel (phase 4, decisions R5–R6; editing phase 5, K2–K5): the first 10,000
+// A Redis key's value in the Results panel: the first 10,000
 // elements with a header line (type, size, TTL, memory). Strings, hashes, lists, sets and sorted sets are edited in
 // the grid; Save shows the in-grid confirmation, and Apply writes through `applyKeyChanges` (WATCH + the originals
 // checked, one MULTI / EXEC). QueryController owns it and hands it the panel's requests while a key is on screen.

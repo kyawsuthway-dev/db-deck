@@ -64,7 +64,7 @@ export function editorSelection(type: DbType, text: string, start: number, end: 
 }
 
 /**
- * What a run would do that needs the user's yes first (decision R11: FLUSHDB, SHUTDOWN, …), one line per command;
+ * What a run would do that needs the user's yes first (FLUSHDB, SHUTDOWN, …), one line per command;
  * empty for SQL and MongoDB, whose writes the user typed and ran as usual (core.md rule 4).
  */
 export function dangerousStatements(type: DbType, text: string): string[] {
@@ -186,7 +186,7 @@ export interface DbKind {
   databaseIndex?: boolean;
   /**
    * Not offered yet (connection form, .env and compose detection) while it's being built; shown only in the
-   * Extension Development Host (F5). Used for SQL Server and Azure SQL during phase 14a, Oracle during phase 14b.
+   * Extension Development Host (F5), so a database can be merged in parts before a release offers it.
    */
   hidden?: boolean;
 }
@@ -353,7 +353,7 @@ export const DB_KINDS: DbKind[] = [
     type: 'redis',
     defaultPort: 6379,
     logo: 'redis',
-    // Laravel's REDIS_* only when the app uses Redis (decision R3; env/detect.ts); compose images incl. Valkey (R2).
+    // Laravel's REDIS_* only when the app uses Redis (env/detect.ts); compose images incl. Valkey.
     docker: {
       images: ['redis', 'valkey/valkey', 'redis/redis-stack-server', 'redis/redis-stack', 'bitnami/redis', 'bitnami/valkey', 'eqalpha/keydb'],
       // The official images take a password only as a command-line flag; Bitnami's from these variables.
@@ -547,7 +547,7 @@ export const TABLE_FEATURES: Record<SqlDbType, TableFeatures> = {
     dropNote: 'Indexes and triggers on the table are dropped with it. It runs in a transaction.',
     uniqueNullsDistinct: true,
   },
-  // Table design for SQL Server comes in phase 14a-2; these are the designer's suggestions and notes.
+  // The Table Designer's suggestions and notes for SQL Server.
   sqlserver: {
     types: ['int', 'bigint', 'smallint', 'tinyint', 'bit', 'decimal(10,2)', 'money', 'float', 'real', 'nvarchar(255)', 'nvarchar(max)', 'varchar(255)', 'nchar(1)', 'date', 'time', 'datetime2', 'datetimeoffset', 'uniqueidentifier', 'varbinary(max)', 'xml'],
     comments: false,
@@ -559,7 +559,7 @@ export const TABLE_FEATURES: Record<SqlDbType, TableFeatures> = {
     dropNote: 'SQL Server refuses to drop a table other tables reference through foreign keys. Indexes and triggers on it are dropped with it. It runs in a transaction.',
     uniqueNullsDistinct: false,
   },
-  // Table design for Oracle comes in phase 14b-2; these are the designer's suggestions and notes.
+  // The Table Designer's suggestions and notes for Oracle.
   oracle: {
     types: ['NUMBER', 'NUMBER(10)', 'NUMBER(10,2)', 'INTEGER', 'BINARY_DOUBLE', 'VARCHAR2(255)', 'VARCHAR2(255 CHAR)', 'NVARCHAR2(255)', 'CHAR(1)', 'CLOB', 'DATE', 'TIMESTAMP', 'TIMESTAMP WITH TIME ZONE', 'INTERVAL DAY TO SECOND', 'RAW(16)', 'BLOB', 'BOOLEAN', 'JSON'],
     comments: true,

@@ -1,4 +1,4 @@
-// The connection-string options a MongoDB connection may carry (decision M6): a fixed list, so no option can turn on
+// The connection-string options a MongoDB connection may carry: a fixed list, so no option can turn on
 // something DB Deck doesn't support (sign-in methods whose add-ons are left out, see esbuild.mjs). Shared and pure:
 // the connection form checks with it, the webview uses it when parsing a pasted URL, and the driver applies it.
 

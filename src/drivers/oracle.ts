@@ -72,7 +72,7 @@ const EXPLAIN_ID = 'DBDECK';
 /** Oracle's own statements only read on a read-only connection: a PL/SQL block can call a procedure that writes. */
 const READING_STATEMENTS = ['SELECT', 'WITH'];
 
-/** Longest LOB / XML / JSON text the grid keeps per value (decision 3); dumps will read the whole value. */
+/** Longest LOB / XML / JSON text the grid keeps per value; dumps will read the whole value. */
 const MAX_TEXT = 1_000_000;
 
 /** Rows fetched per round trip from a result set. */
@@ -188,7 +188,7 @@ export class OracleDriver implements Driver {
 
   /**
    * Schemas are users. The connected one first; then users owning objects this user can see (a server often has many
-   * empty application accounts, decision 4); Oracle-maintained users last, as system schemas.
+   * empty application accounts); Oracle-maintained users last, as system schemas.
    */
   async listTreeSchemas(): Promise<SchemaEntry[]> {
     const rows = await this.rows(
@@ -431,9 +431,9 @@ export class OracleDriver implements Driver {
   /**
    * A script DB Deck's Run SQL File and SQL*Plus both run (`;` after SQL, `/` after PL/SQL): tables, comments,
    * indexes, foreign keys, sequences and views as Oracle writes them (DBMS_METADATA, without schema names or storage
-   * clauses, decisions B and C), and rows as one INSERT each with literals by column type. Values too long for a SQL
+   * clauses), and rows as one INSERT each with literals by column type. Values too long for a SQL
    * literal are written in pieces. GENERATED ALWAYS identity columns take the rows as BY DEFAULT and go back after,
-   * continuing past the restored rows (decision D). Read-only.
+   * continuing past the restored rows. Read-only.
    */
   async dumpPlan(tables: TableInfo[], views: TableInfo[]): Promise<DumpPlan> {
     const planned: DumpTable[] = [];
@@ -478,7 +478,7 @@ export class OracleDriver implements Driver {
     let structure = '';
     for (const seq of sequences.values()) structure += await this.metadata('SEQUENCE', { SCHEMA: seq.owner, NAME: seq.name });
     return {
-      // SQL*Plus would read & in the data as a substitution variable; DB Deck's Run SQL File skips the line (decision A).
+      // SQL*Plus would read & in the data as a substitution variable; DB Deck's Run SQL File skips the line.
       start: 'SET DEFINE OFF\n',
       structure,
       tables: planned,
@@ -519,7 +519,7 @@ export class OracleDriver implements Driver {
    * Run SQL File's statements on their own connection, with autocommit off: everything since the last schema change
    * is rolled back on an error or Cancel (Oracle commits at every CREATE / ALTER / DROP, which the form says). A
    * script with its own COMMIT / ROLLBACK runs the same way, and what it leaves open is committed at the end, as
-   * SQL*Plus does when it exits. SQL*Plus commands were left out by `analyzeScript` (decision A).
+   * SQL*Plus does when it exits. SQL*Plus commands were left out by `analyzeScript`.
    */
   async runScript(statements: string[], options: ScriptOptions): Promise<ScriptResult> {
     if (this.config.readOnly) throw new Error('This connection is read-only, so DB Deck doesn’t run SQL files on it.');
@@ -780,7 +780,7 @@ export class OracleDriver implements Driver {
   /**
    * The estimated plan: EXPLAIN PLAN never runs the statement. It writes its rows into PLAN_TABLE (a temporary table
    * private to the session), which starts a transaction, so it runs on its own short-lived connection, rolled back
-   * and closed afterwards (decision I): the editor's session and any transaction open in it are never touched.
+   * and closed afterwards: the editor's session and any transaction open in it are never touched.
    */
   async explain(sql: string, analyze: boolean): Promise<ExplainResult> {
     if (analyze) throw new Error('Oracle has no read-only transaction that also stops DDL, so DB Deck offers only Explain (the estimated plan).');
@@ -895,7 +895,7 @@ export class OracleDriver implements Driver {
 
   /**
    * User sessions (background processes left out) with their current statement. Oracle needs both SID and SERIAL# to
-   * name a session, so the id is `sid,serial#`. Without the privilege the tab says what's needed (decision J).
+   * name a session, so the id is `sid,serial#`. Without the privilege the tab says what's needed.
    */
   async listProcesses(): Promise<ServerProcess[]> {
     let rows: unknown[][];
@@ -1575,7 +1575,7 @@ function dumpLiteral(type: string, v: DumpCell): string {
       return `TO_TIMESTAMP(${quote(v)}, ${v.includes('.') ? "'SYYYY-MM-DD HH24:MI:SS.FF9'" : "'SYYYY-MM-DD HH24:MI:SS'"})`;
     case 'TIMESTAMP WITH TIME ZONE':
     case 'TIMESTAMP WITH LOCAL TIME ZONE': {
-      // Region-named values were shown as UTC (decision 11): restored in the UTC region, the same instant.
+      // Region-named values were shown as UTC: restored in the UTC region, the same instant.
       const zone = v.endsWith(' UTC') ? 'TZR' : 'TZH:TZM';
       return `TO_TIMESTAMP_TZ(${quote(v)}, ${v.includes('.') ? `'SYYYY-MM-DD HH24:MI:SS.FF9 ${zone}'` : `'SYYYY-MM-DD HH24:MI:SS ${zone}'`})`;
     }

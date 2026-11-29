@@ -1,4 +1,4 @@
-// Redis replies as DB Deck shows them (phase 4, decision R5). Values are bytes: valid UTF-8 is shown as text,
+// Redis replies as DB Deck shows them. Values are bytes: valid UTF-8 is shown as text,
 // anything else as 0x… hex, and values over 1 MB are shortened (and said so). Pure: no library, no `vscode`.
 import type { Cell } from '../types';
 

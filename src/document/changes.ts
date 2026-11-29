@@ -1,4 +1,4 @@
-// Document edits (MongoDB phase 3a): validating the grid's pending deletes and describing changes for the
+// Document edits: validating the grid's pending deletes and describing changes for the
 // confirmation. Pure (no library, no `vscode`), so it's tested in plain Node. The webview is untrusted: it only
 // says which rows; the documents come from the extension's own copy of the page.
 import { shellText } from './values';

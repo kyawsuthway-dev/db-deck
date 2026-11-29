@@ -1,4 +1,4 @@
-// Key actions in the Connections tree (phase 5, decisions K6–K8): Set TTL…, Rename Key…, Delete Key… on a key and
+// Key actions in the Connections tree: Set TTL…, Rename Key…, Delete Key… on a key and
 // New Key… on a database. Each one writes only after the user's explicit step (Enter in the last input box, or the
 // modal's button), never on read-only connections (checked here and again in the driver). Afterwards the database's
 // keys are read again, and a key on screen in the Results panel is shown again.

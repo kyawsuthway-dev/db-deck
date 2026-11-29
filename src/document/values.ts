@@ -1,4 +1,4 @@
-// MongoDB values as text: mongosh's notation for the grid, the detail pane and Open Document (decision M2a: strings
+// MongoDB values as text: mongosh's notation for the grid, the detail pane and Open Document (strings
 // quoted, every type visible), and canonical Extended JSON for export (exact types, `mongoimport` reads it).
 // Values arrive as the BSON library's classes (the driver reads with promoteValues / promoteLongs / promoteBuffers
 // off and bsonRegExp on), recognized by their `_bsontype`, so this file needs no library and no `vscode`.

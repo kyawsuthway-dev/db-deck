@@ -42,7 +42,7 @@ function interrupted(err: unknown): boolean {
 /**
  * MongoDB through the official Node.js driver (6.22, loaded on first use from `mongodbLib.ts`). One client per
  * connection; the driver pools its own sockets, so Cancel's killOp goes out on another socket of the same client.
- * Values are read without promotion (Int32 / Int64 / Double / Decimal128 keep their types, decision M2).
+ * Values are read without promotion (Int32 / Int64 / Double / Decimal128 keep their types).
  */
 export class MongoDriver implements DocumentDriver {
   private client?: MongoClient;
@@ -117,7 +117,7 @@ export class MongoDriver implements DocumentDriver {
   }
 
   /**
-   * One page, sorted by the chosen field and then `_id` (stable pages, decision M4). The query carries a unique
+   * One page, sorted by the chosen field and then `_id` (stable pages). The query carries a unique
    * `comment`, so Cancel and the timeout can find it on the server and stop it with killOp.
    */
   async find(database: string, collection: string, query: DocumentQuery, options?: RunOptions): Promise<Record<string, unknown>[]> {
@@ -165,7 +165,7 @@ export class MongoDriver implements DocumentDriver {
   }
 
   /**
-   * The query editor's text (decisions P7–P9): every statement is parsed first, so a syntax error or a write on a
+   * The query editor's text: every statement is parsed first, so a syntax error or a write on a
    * read-only connection runs nothing. Then each runs in turn through `runEach` (Cancel and the timeout: killOp of
    * the statement's `comment`), `use` switching the database for the ones after it.
    */
@@ -874,7 +874,7 @@ function bracket(host: string): string {
   return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
 }
 
-/** The server's message, with the code name when it says more than the text. */
+/** The server's error as a plain Error with its message (the driver's own error classes carry more than the UI needs). */
 function mongoError(err: unknown): Error {
   if (!(err instanceof Error)) return new Error(String(err));
   return new Error(err.message);

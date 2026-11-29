@@ -188,7 +188,7 @@ export class ConnectionManager implements vscode.Disposable {
     return (await this.openDriver(id)) as Driver;
   }
 
-  /** A connected MongoDB driver (`DbKind.family` 'document'); other connections are refused. */
+  /** A connected Redis driver (`DbKind.family` 'keyvalue'); other connections are refused. */
   async getKeyValueDriver(id: string): Promise<KeyValueDriver> {
     const config = this.get(id);
     if (config && DB_FAMILY[config.type] !== 'keyvalue') throw new Error(`This is for Redis connections, not ${typeLabel(config.type)}.`);
@@ -198,11 +198,12 @@ export class ConnectionManager implements vscode.Disposable {
   /** Explain and the Server panel's driver, for families that have them (`SERVER_TOOLS.tools`). */
   async getTools(id: string): Promise<ServerTools> {
     const config = this.get(id);
-    if (config && !SERVER_TOOLS[config.type].tools) throw new Error(`This isn’t available for ${typeLabel(config.type)} connections yet.`);
-    // SQL and MongoDB drivers both implement ServerTools.
+    if (config && !SERVER_TOOLS[config.type].tools) throw new Error(`This isn’t available for ${typeLabel(config.type)} connections.`);
+    // SQL, MongoDB and Redis drivers all implement ServerTools.
     return (await this.openDriver(id)) as unknown as ServerTools;
   }
 
+  /** A connected MongoDB driver (`DbKind.family` 'document'); other connections are refused. */
   async getDocumentDriver(id: string): Promise<DocumentDriver> {
     const config = this.get(id);
     if (config && DB_FAMILY[config.type] !== 'document') throw new Error(`This is for MongoDB connections, not ${typeLabel(config.type)}.`);

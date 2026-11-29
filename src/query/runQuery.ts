@@ -166,7 +166,7 @@ export class QueryController implements vscode.Disposable {
     connectionId ??= await this.pickConnection();
     if (!connectionId) return;
     const language = this.languageOf(connectionId);
-    // Families without an editor (Redis, for now) have no New Query.
+    // No editor language (the connection is gone): nothing to open.
     if (!language) return;
     const doc = await vscode.workspace.openTextDocument({ language, content: initialSql });
     await this.setConnection(doc, connectionId);

@@ -9,7 +9,7 @@ import type { ConnectionConfig, SslMode } from '../types';
 /** Where in the .env a connection came from; part of its id, so keep the values stable. */
 export type EnvSource = 'DB_*' | 'DB_URL' | 'DATABASE_URL' | MongoUrlKey | 'REDIS_URL' | 'REDIS_*';
 
-/** Laravel settings that mean the app uses Redis (decision R3): only then are REDIS_HOST & co. a connection. */
+/** Laravel settings that mean the app uses Redis: only then are REDIS_HOST & co. a connection. */
 const LARAVEL_REDIS_USERS = ['CACHE_STORE', 'CACHE_DRIVER', 'SESSION_DRIVER', 'QUEUE_CONNECTION', 'BROADCAST_CONNECTION', 'BROADCAST_DRIVER'];
 
 /** Keys that hold a MongoDB connection string in Node, Python and PHP projects. */

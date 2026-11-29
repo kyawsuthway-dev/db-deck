@@ -1,4 +1,4 @@
-// The MongoDB query editor's language (phase 3b, decisions P7–P9): a fixed subset of mongosh, parsed by DB Deck and
+// The MongoDB query editor's language: a fixed subset of mongosh, parsed by DB Deck and
 // never run as JavaScript. Statements end at `;` or at the end of a line where they're complete (a line starting with
 // `.` continues a chain). Arguments are mongosh literals read by `shellSyntax.ts`. Pure: no library, no `vscode`.
 import { readValue, ShellSyntaxError, type ShellValue } from './shellSyntax';
@@ -38,13 +38,13 @@ export const CURSOR_METHODS: readonly string[] = FIND_CHAIN;
 /** `db.` functions besides collections. */
 export const DB_FUNCTIONS = ['getCollection', 'runCommand', 'adminCommand', 'getCollectionNames'] as const;
 
-/** Commands a read-only connection may run (decision P9); `aggregate` only without $out / $merge. */
+/** Commands a read-only connection may run; `aggregate` only without $out / $merge. */
 const READING_COMMANDS = new Set([
   'ping', 'buildInfo', 'buildinfo', 'hello', 'isMaster', 'ismaster', 'serverStatus', 'dbStats', 'dbstats', 'collStats', 'collstats',
   'listCollections', 'listDatabases', 'listIndexes', 'count', 'distinct', 'find', 'aggregate', 'explain', 'getParameter',
   'connectionStatus', 'hostInfo', 'currentOp', 'getCmdLineOpts', 'replSetGetStatus', 'dataSize', 'validate',
 ]);
-/** Commands that run JavaScript (server-side code is never sent, decision B). */
+/** Commands that run JavaScript (server-side code is never sent). */
 const JAVASCRIPT_COMMANDS = new Set(['mapReduce', 'mapreduce', 'eval', '$eval']);
 
 export type ShellStatement =
@@ -240,7 +240,7 @@ export function parseStatement(text: string): ShellStatement {
   return { kind: 'method', collection, method: m, args, chain };
 }
 
-/** Whether a statement only reads (read-only connections run nothing else, decision P9). */
+/** Whether a statement only reads (read-only connections run nothing else). */
 export function readingStatement(st: ShellStatement): boolean {
   switch (st.kind) {
     case 'use':
@@ -259,7 +259,7 @@ export function readingStatement(st: ShellStatement): boolean {
   }
 }
 
-/** Whether a statement can be explained (Explain / Explain Analyze, decision P11). */
+/** Whether a statement can be explained (Explain / Explain Analyze). */
 export function explainable(st: ShellStatement): boolean {
   return st.kind === 'method' && ['find', 'findOne', 'aggregate', 'countDocuments', 'distinct'].includes(st.method) && !st.chain.some((x) => x.name === 'count');
 }

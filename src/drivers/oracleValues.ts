@@ -78,7 +78,7 @@ export type DateKind = 'date' | 'timestamp' | 'tz' | 'ltz';
 /**
  * Oracle's own text (`TO_CHAR` with `YYYY-MM-DD HH24:MI:SS.FF<p>` and `TZH:TZM`): `precision` fraction digits, the
  * value's own offset for WITH TIME ZONE, the session time zone for WITH LOCAL TIME ZONE. A named-region value has no
- * name here (decision 11), so it's shown as UTC with " UTC". `sessionOffset` gives the session's offset in minutes at
+ * name here, so it's shown as UTC with " UTC". `sessionOffset` gives the session's offset in minutes at
  * a UTC instant (milliseconds), for LOCAL TIME ZONE.
  */
 export function dateTimeText(v: OracleDateTime, kind: DateKind, precision: number | undefined, sessionOffset?: (utcMs: number) => number): string {
@@ -213,7 +213,7 @@ export function float32Text(value: number): string {
   return String(value);
 }
 
-/** Oracle's NUMBER text with a leading zero (`0.1`, `-0.5` rather than `.1`, `-.5`; decision 14). Digits unchanged. */
+/** Oracle's NUMBER text with a leading zero (`0.1`, `-0.5` rather than `.1`, `-.5`). Digits unchanged. */
 export function numberText(text: string): string {
   return text.replace(/^(-?)\./, '$10.');
 }

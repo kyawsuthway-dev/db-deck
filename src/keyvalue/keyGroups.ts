@@ -1,4 +1,4 @@
-// The Connections tree's key folders (phase 4, decision R4): loaded key names grouped by a separator (`:` unless
+// The Connections tree's key folders: loaded key names grouped by a separator (`:` unless
 // `dbDeck.redis.keySeparator` says otherwise), TTL text, and the key view's header line. Pure, so it's tested in
 // plain Node.
 import type { KeyContent } from '../types';

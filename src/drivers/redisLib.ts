@@ -1,7 +1,7 @@
 /**
  * ioredis and its command table (each command's flags: readonly, write, blocking…), loaded on the first Redis
  * connection (`redisLib()` in redis.ts) from its own file, dist/redis.js (esbuild.mjs LIBRARY_BUNDLES). Pure
- * JavaScript. Pinned to 5.11.1 (the mature line; 6.x is newer, decision R1).
+ * JavaScript. Pinned to 5.11.1 (the mature line; 6.x is newer).
  */
 import Redis from 'ioredis';
 import { exists, getKeyIndexes, hasFlag } from '@ioredis/commands';

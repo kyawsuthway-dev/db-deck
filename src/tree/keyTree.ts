@@ -1,4 +1,4 @@
-// The Connections tree under a Redis connection (phase 4, decision R4): databases → keys grouped by `:` into
+// The Connections tree under a Redis connection: databases → keys grouped by `:` into
 // folders, read with SCAN 1,000 at a time (Load More…), optionally filtered by a MATCH pattern. The nodes and their
 // tree items live here so ConnectionsTree stays the SQL tree plus a dispatch.
 import * as vscode from 'vscode';
@@ -156,7 +156,7 @@ function separator(): string {
   return typeof s === 'string' ? s : ':';
 }
 
-/** A Redis connection's children: its databases (decision R4), and Show All Databases… until it's used. */
+/** A Redis connection's children: its databases, and Show All Databases… until it's used. */
 export async function keyDatabases(manager: ConnectionManager, listings: KeyListings, connectionId: string, parent: ConnectionNode): Promise<KeyTreeNode[]> {
   const driver = await manager.getKeyValueDriver(connectionId);
   const all = listings.showsAll(connectionId);
@@ -204,7 +204,7 @@ export function keyItem(extensionUri: vscode.Uri, listings: KeyListings, node: K
       item.description = [d.keys !== undefined ? `${d.keys.toLocaleString('en-US')} key${d.keys === 1 ? '' : 's'}` : 'empty', d.own ? 'default' : '', pattern ? `filter ${pattern}` : '']
         .filter(Boolean)
         .join(' · ');
-      // .own: the connection's database, where New Query's commands run (the editor never SELECTs, decision R8).
+      // .own: the connection's database, where New Query's commands run (the editor never SELECTs).
       item.contextValue = `redisDatabase${d.own ? '.own' : ''}`;
       item.tooltip = `Database ${d.index}${d.own ? ' (this connection’s Database index: the command editor runs here)' : ''}${d.expires ? `\n${d.expires.toLocaleString('en-US')} with a TTL` : ''}`;
       break;

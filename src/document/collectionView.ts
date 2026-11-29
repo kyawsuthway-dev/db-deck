@@ -1,7 +1,7 @@
-// A MongoDB collection in the Results grid (phase 2, decisions M2a–M5): 100 documents a page, a Filter box in
-// mongosh syntax, sort by a top-level field (then _id), Count, Cancel and the timeout, and Open Document. Edits
-// (phase 3a, P2–P6): document tabs (Open Document, Insert Document…) and the grid's Delete Rows, all written only
-// after Apply in the grid's confirmation, each document matched exactly as it was read.
+// A MongoDB collection in the Results grid: 100 documents a page, a Filter box in mongosh syntax, sort by a
+// top-level field (then _id), Count, Cancel and the timeout, and Open Document. Edits: document tabs (Open Document,
+// Insert Document…) and the grid's Delete Rows, all written only after Apply in the grid's confirmation, each
+// document matched exactly as it was read.
 // QueryController owns it and hands it the panel's requests while a collection is on screen.
 import { randomUUID } from 'crypto';
 import * as vscode from 'vscode';
@@ -55,7 +55,7 @@ export interface CollectionSource {
   filter?: string;
   sort?: SortKey;
   docs: Record<string, unknown>[];
-  /** Cells for copy and CSV: strings bare (decision M2a). */
+  /** Cells for copy and CSV: strings bare. */
   plain: Cell[][];
   columns: string[];
 }
@@ -168,7 +168,7 @@ export class CollectionViews implements vscode.Disposable {
         break;
       case 'filter':
         if (typeof request.where !== 'string' || request.where.length > MAX_FILTER_LENGTH) return;
-        // Parsed by DB Deck (shellSyntax.ts), never run as JavaScript (decision M3).
+        // Parsed by DB Deck (shellSyntax.ts), never run as JavaScript.
         view.filter = request.where.trim() || undefined;
         view.offset = 0;
         view.total = undefined;
@@ -219,7 +219,7 @@ export class CollectionViews implements vscode.Disposable {
     this.tabs.dispose();
   }
 
-  /** Why documents of this collection can't be changed, or undefined when they can (decision P6). */
+  /** Why documents of this collection can't be changed, or undefined when they can. */
   private editReason(t: { connectionId: string; isView: boolean; system: boolean }): string | undefined {
     if (this.manager.get(t.connectionId)?.readOnly) return 'This connection is read-only.';
     if (t.isView) return 'Views can’t be edited.';
@@ -284,7 +284,7 @@ export class CollectionViews implements vscode.Disposable {
       pageSize: PAGE_SIZE,
       hasMore,
       sort: view.sort,
-      // Pages are ordered by _id (decision M4), so they're stable like a table's primary-key order.
+      // Pages are ordered by _id, so they're stable like a table's primary-key order.
       orderedByKey: true,
       where: view.filter,
       hints,
@@ -320,7 +320,7 @@ export class CollectionViews implements vscode.Disposable {
     await this.context.workspaceState.update(HIDDEN_COLUMNS_KEY, next);
   }
 
-  /** The whole document in mongosh notation (M5), in a tab that saves through the confirmation when it's editable. */
+  /** The whole document in mongosh notation, in a tab that saves through the confirmation when it's editable. */
   private async openDocument(view: CollectionView, row: unknown): Promise<void> {
     if (!Number.isSafeInteger(row) || (row as number) < 0 || (row as number) >= view.docs.length) return;
     const doc = view.docs[row as number];
@@ -506,7 +506,7 @@ export class CollectionViews implements vscode.Disposable {
   }
 }
 
-/** A document tab's text: a comment saying what Save does (or why it can't), then the document (M2a notation). */
+/** A document tab's text: a comment saying what Save does (or why it can't), then the document. */
 function documentText(database: string, collection: string, doc: Record<string, unknown>, readOnlyReason: string | undefined): string {
   const head = readOnlyReason
     ? `// ${database}.${collection}: read-only in DB Deck. ${readOnlyReason}`

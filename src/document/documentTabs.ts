@@ -1,4 +1,4 @@
-// The document tabs of Open Document and Insert Document… (MongoDB phase 3a, decisions P2–P3): a file system for
+// The document tabs of Open Document and Insert Document…: a file system for
 // `dbdeck-document:` URIs, so Save (Ctrl+S, or Save when closing) reaches DB Deck. Saving writes nothing by itself:
 // `writeFile` waits for the user's Apply in the Results panel's confirmation, and fails with the reason when they
 // cancel or the document changed, so the tab stays dirty with their text.

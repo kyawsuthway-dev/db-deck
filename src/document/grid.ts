@@ -1,4 +1,4 @@
-// A page of MongoDB documents as the Results grid's columns and cells (decisions M2a, M4). Pure: no library, no
+// A page of MongoDB documents as the Results grid's columns and cells. Pure: no library, no
 // `vscode`.
 import type { Cell } from '../types';
 import { shellText, typeName } from './values';

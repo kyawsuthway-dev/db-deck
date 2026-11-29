@@ -1,4 +1,4 @@
-// mongosh's literal syntax (decision M3): `{ status: 'paid', total: { $gt: 10 }, _id: ObjectId('…') }`, parsed by
+// mongosh's literal syntax: `{ status: 'paid', total: { $gt: 10 }, _id: ObjectId('…') }`, parsed by
 // DB Deck into a tree the driver turns into BSON. Never evaluated: there is no JavaScript here, only literals and a
 // fixed list of constructors. Pure (no library, no `vscode`), so it's tested in plain Node; the query editor
 // (`shellStatement.ts`) reads its arguments with the same parser.

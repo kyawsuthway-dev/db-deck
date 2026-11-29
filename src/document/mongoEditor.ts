@@ -1,4 +1,4 @@
-// Language features for MongoDB query editors (phase 3b, decisions P7–P9): a ▶ Run CodeLens per statement and
+// Language features for MongoDB query editors: a ▶ Run CodeLens per statement and
 // suggestions for collections, methods, `$` operators and field names. Only in JavaScript editors DB Deck linked to
 // a MongoDB connection, so other JavaScript files never see them. Suggestions never open a connection.
 import * as vscode from 'vscode';
