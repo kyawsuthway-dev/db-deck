@@ -1,7 +1,8 @@
 import type * as mongodbType from 'mongodb';
 import { randomUUID } from 'crypto';
 import { parseMongoOptions } from '../shared/mongoOptions';
-import { parseFilter, ShellSyntaxError, type ShellValue } from '../document/shellSyntax';
+import { DocumentConflict, reorderedField, type DocumentChange } from '../document/changes';
+import { parseFilter, parseValue, ShellSyntaxError, type ShellValue } from '../document/shellSyntax';
 import { shellText } from '../document/values';
 import { localForward, type LocalForward } from '../ssh/localForward';
 import type {
@@ -41,6 +42,8 @@ export class MongoDriver implements DocumentDriver {
   private connecting?: Promise<MongoClient>;
   /** Through an SSH tunnel: a 127.0.0.1 port whose sockets go to the server through the tunnel. */
   private forward?: Promise<LocalForward>;
+  /** Whether the server has transactions (asked once per client: `hello`). */
+  private transactions?: Promise<boolean>;
 
   constructor(
     private readonly config: ConnectionConfig,
@@ -154,9 +157,120 @@ export class MongoDriver implements DocumentDriver {
     }
   }
 
+  editProblem(doc: Record<string, unknown>): string | undefined {
+    const field = reorderedField(doc);
+    if (field !== undefined) {
+      return `It has a field named '${field}': JavaScript moves numeric names to the front, so DB Deck can’t keep this document’s field order.`;
+    }
+    try {
+      const back = this.documentFromText(shellText(doc));
+      if (!this.sameDocument(back, doc)) return 'It holds a value DB Deck can’t write back exactly.';
+    } catch (err) {
+      return `It holds a value DB Deck can’t write back exactly (${errorMessage(err)}).`;
+    }
+    return undefined;
+  }
+
+  documentFromText(text: string, original?: Record<string, unknown>): unknown {
+    const { mongodb } = mongodbLib();
+    let parsed: ShellValue;
+    try {
+      parsed = parseValue(text);
+    } catch (err) {
+      if (err instanceof ShellSyntaxError) throw new Error(err.message);
+      throw err;
+    }
+    if (parsed.t !== 'object') throw new Error('A document is one { … } in braces.');
+    let doc: Map<string, unknown>;
+    try {
+      doc = toBson(parsed, mongodb, true) as Map<string, unknown>;
+    } catch (err) {
+      if (err instanceof FilterValueError) throw new Error(err.message);
+      throw err;
+    }
+    if (original) {
+      if (!doc.has('_id')) throw new Error('The _id field is missing: a document’s _id can’t be removed.');
+      if (!this.sameDocument({ _id: doc.get('_id') }, { _id: original._id })) throw new Error('The _id was changed: a document’s _id can’t be changed (insert a new document instead).');
+    }
+    return doc;
+  }
+
+  sameDocument(a: unknown, b: unknown): boolean {
+    const { BSON } = mongodbLib().mongodb;
+    return Buffer.from(BSON.serialize(a as mongodbType.Document)).equals(Buffer.from(BSON.serialize(b as mongodbType.Document)));
+  }
+
+  supportsTransactions(): Promise<boolean> {
+    const asked = (this.transactions ??= this.getClient().then(async (client) => {
+      const hello = await client.db('admin').command({ hello: 1 });
+      return typeof hello.setName === 'string' || hello.msg === 'isdbgrid';
+    }));
+    // A failed question is asked again next time.
+    asked.catch(() => (this.transactions = undefined));
+    return asked;
+  }
+
+  async applyDocumentChanges(database: string, collection: string, changes: DocumentChange[]): Promise<unknown[]> {
+    // Checked here too, not only by the grid and the commands (core.md rule 4).
+    if (this.config.readOnly) throw new Error('This connection is read-only, so its documents can’t be changed.');
+    const { mongodb } = mongodbLib();
+    const client = await this.getClient();
+    const coll = client.db(database).collection(collection);
+    const transaction = changes.length > 1 && (await this.supportsTransactions());
+    const session = transaction ? client.startSession() : undefined;
+    const ids: unknown[] = [];
+    let saved = 0;
+    try {
+      session?.startTransaction();
+      for (const [index, change] of changes.entries()) {
+        const options = session ? { session } : {};
+        if (change.kind === 'insert') {
+          const doc = change.document as Map<string, unknown>;
+          // Our own _id first when the text has none, so the id we report is the one stored.
+          const withId = doc.has('_id') ? doc : new Map<string, unknown>([['_id', new mongodb.ObjectId()], ...doc]);
+          await coll.insertOne(withId as unknown as mongodbType.Document, options);
+          ids.push(withId.get('_id'));
+        } else {
+          // Exactly as read, types included: the byte comparison sees 1 vs 1.0, which the server's $eq doesn't; the
+          // filter's $eq on the whole document makes the write itself conditional (atomic without a transaction).
+          const byId = { _id: change.original._id } as mongodbType.Filter<mongodbType.Document>;
+          const current = await coll.findOne(byId, options);
+          if (!current || !this.sameDocument(current, change.original)) throw new DocumentConflict(index, saved, transaction);
+          const filter = { ...byId, $expr: { $eq: ['$$ROOT', { $literal: change.original }] } } as mongodbType.Filter<mongodbType.Document>;
+          const n =
+            change.kind === 'replace'
+              ? (await coll.replaceOne(filter, change.replacement as mongodbType.Document, options)).matchedCount
+              : (await coll.deleteOne(filter, options)).deletedCount;
+          // The server's counts arrive as Int32 objects too (promoteValues off).
+          if (Number(n) !== 1) throw new DocumentConflict(index, saved, transaction);
+        }
+        saved++;
+      }
+      await session?.commitTransaction();
+      return ids;
+    } catch (err) {
+      if (session?.inTransaction()) await session.abortTransaction().catch(() => {});
+      if (err instanceof DocumentConflict) throw err;
+      const before = !transaction && saved ? ` The ${saved} change${saved === 1 ? '' : 's'} before it ${saved === 1 ? 'was' : 'were'} saved.` : transaction ? ' Nothing was saved.' : '';
+      throw new Error(`Change ${saved + 1} failed: ${errorMessage(mongoError(err))}${before}`);
+    } finally {
+      await session?.endSession().catch(() => {});
+    }
+  }
+
+  async findById(database: string, collection: string, id: unknown): Promise<Record<string, unknown> | undefined> {
+    const client = await this.getClient();
+    try {
+      return ((await client.db(database).collection(collection).findOne({ _id: id as mongodbType.ObjectId })) ?? undefined) as Record<string, unknown> | undefined;
+    } catch (err) {
+      throw mongoError(err);
+    }
+  }
+
   async close(): Promise<void> {
     const client = this.client;
     this.client = undefined;
+    this.transactions = undefined;
     await client?.close().catch(() => {});
     const forward = this.forward;
     this.forward = undefined;
@@ -251,13 +365,16 @@ function mongodbLib(): { mongodb: Mongo } {
 /** A value in the filter that has the right syntax but can't be a BSON value (a bad ObjectId, a date that isn't one). */
 class FilterValueError extends Error {}
 
-/** The parsed filter as BSON, with the library's classes for typed values; big integers stay exact (Long). */
-export function toBson(v: ShellValue, m: Mongo): unknown {
+/**
+ * The parsed text as BSON, with the library's classes for typed values; big integers stay exact (Long). `ordered`
+ * (documents to write) builds Maps, which keep the typed field order even for numeric names.
+ */
+export function toBson(v: ShellValue, m: Mongo, ordered = false): unknown {
   switch (v.t) {
     case 'object':
-      return Object.fromEntries(v.entries.map(([k, x]) => [k, toBson(x, m)]));
+      return ordered ? new Map(v.entries.map(([k, x]) => [k, toBson(x, m, true)])) : Object.fromEntries(v.entries.map(([k, x]) => [k, toBson(x, m)]));
     case 'array':
-      return v.items.map((x) => toBson(x, m));
+      return v.items.map((x) => toBson(x, m, ordered));
     case 'string':
       return v.v;
     case 'bool':

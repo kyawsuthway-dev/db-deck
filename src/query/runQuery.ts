@@ -132,6 +132,7 @@ export class QueryController implements vscode.Disposable {
         this.tableView = undefined;
         return true;
       },
+      () => this.pendingCount,
     );
     this.statusItem.command = 'dbDeck.selectConnection';
     this.statusItem.tooltip = 'Connection used by Run Query (click to change)';

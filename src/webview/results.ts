@@ -53,7 +53,9 @@ let finishEditing: (() => void) | undefined;
  * The save confirmation, while it's open. Editing is locked meanwhile, so what the user confirms is what's
  * saved. Not kept in webview state: if the panel reloads, the user clicks Save… again.
  */
-let confirm: { token: string; title: string; detail: string; statements: string[]; showSql: boolean; saving: boolean; focus: boolean } | undefined;
+let confirm:
+  | { token: string; title: string; detail: string; statements: string[]; review?: { label: string; note: string }; showSql: boolean; saving: boolean; focus: boolean }
+  | undefined;
 /** Hidden columns of query results, per result index (original indexes); until the next run. Table views use table.hidden. */
 let hiddenByResult = new Map<number, Set<number>>();
 /** The header last right-clicked, for VS Code's "Hide Column" menu item. */
@@ -86,7 +88,7 @@ window.addEventListener('message', (event: MessageEvent<ResultsMessage | Results
       return;
     case 'confirmSave':
       finishEditing?.();
-      confirm = { token: msg.token, title: msg.title, detail: msg.detail, statements: msg.statements, showSql: false, saving: false, focus: true };
+      confirm = { token: msg.token, title: msg.title, detail: msg.detail, statements: msg.statements, review: msg.review, showSql: false, saving: false, focus: true };
       rerender();
       return;
     case 'closeConfirm':
@@ -384,7 +386,12 @@ function renderEditBar(table: TableViewState): HTMLElement {
     b.addEventListener('mousedown', (event) => event.preventDefault());
     return b;
   };
-  bar.append(editButton('Add Row', () => runEditCommand('addRow')), editButton('Delete Rows', () => runEditCommand('deleteRows')));
+  const documents = !!table.edit.documents;
+  if (documents) {
+    bar.append(editButton('Insert Document…', () => vscode.postMessage({ type: 'insertDocument' })), editButton('Delete Rows', () => runEditCommand('deleteRows')));
+  } else {
+    bar.append(editButton('Add Row', () => runEditCommand('addRow')), editButton('Delete Rows', () => runEditCommand('deleteRows')));
+  }
   const count = pendingCount(pending);
   if (count) {
     const save = editButton('Save…', () => vscode.postMessage({ type: 'save', changes: toPendingChanges(pending) }));
@@ -398,6 +405,8 @@ function renderEditBar(table: TableViewState): HTMLElement {
       }),
       el('span', 'note', 'Paging, sorting and filtering wait until you save or discard.'),
     );
+  } else if (documents) {
+    bar.append(el('span', 'note', 'Open Document (right-click) edits a document in its own tab. Deletes are saved only when you click Save.'));
   } else {
     bar.append(el('span', 'note', 'Double-click a cell to edit. Changes are saved only when you click Save.'));
   }
@@ -430,7 +439,8 @@ function renderConfirm(c: NonNullable<typeof confirm>): HTMLElement {
     vscode.postMessage({ type: 'applySave', token: c.token });
   });
   apply.classList.add('primary');
-  const review = button(c.showSql ? 'Hide SQL' : 'Review SQL', c.saving, () => {
+  const reviewLabel = c.review?.label ?? 'SQL';
+  const review = button(c.showSql ? `Hide ${reviewLabel}` : `Review ${reviewLabel}`, c.saving, () => {
     c.showSql = !c.showSql;
     c.focus = true;
     rerender();
@@ -443,7 +453,7 @@ function renderConfirm(c: NonNullable<typeof confirm>): HTMLElement {
 
   if (c.showSql) {
     box.append(
-      el('div', 'confirm-note', 'For review only. DB Deck runs these with parameters, in one transaction, with the conflict check. Running this text yourself skips those checks.'),
+      el('div', 'confirm-note', c.review?.note ?? 'For review only. DB Deck runs these with parameters, in one transaction, with the conflict check. Running this text yourself skips those checks.'),
       el('pre', 'confirm-sql', c.statements.join('\n')),
     );
   }
@@ -458,13 +468,16 @@ function cancelConfirm(): void {
   root.querySelector<HTMLElement>('.table-wrap')?.focus({ preventScroll: true });
 }
 
-/** Editing applies to table views of tables with a primary key, on the first (only) result. */
-function editTarget(): { result: StatementResult; readOnly: Set<number>; key: Set<number> } | undefined {
+/**
+ * Editing applies to table views of tables with a primary key, on the first (only) result. `cells`: cell edits and
+ * new rows; a MongoDB collection only deletes rows here (documents are edited in their own tab).
+ */
+function editTarget(): { result: StatementResult; readOnly: Set<number>; key: Set<number>; cells: boolean } | undefined {
   const table = current?.table;
   const result = current?.results[0];
   if (!table || !result || result.error || 'reason' in table.edit) return undefined;
   const index = (names: string[]) => new Set(names.map((n) => result.columns.indexOf(n)).filter((i) => i >= 0));
-  return { result, readOnly: index(table.edit.readOnly), key: index(table.edit.key) };
+  return { result, readOnly: index(table.edit.readOnly), key: index(table.edit.key), cells: !table.edit.documents };
 }
 
 function renderTable(result: StatementResult, index: number, table: TableViewState | undefined): HTMLElement {
@@ -535,7 +548,7 @@ function renderTable(result: StatementResult, index: number, table: TableViewSta
   grid.append(body);
   wrap.append(grid);
   orders.set(index, order);
-  attachSelection(wrap, body, index, visible.length, !!editing);
+  attachSelection(wrap, body, index, visible.length, !!editing?.cells, !!editing);
   return wrap;
 }
 
@@ -556,12 +569,18 @@ function valueCell(value: Cell): HTMLTableCellElement {
  * VS Code's own menu (package.json webview/context) for the grid section.
  * In an editable table: double-click, Enter or F2 edits a cell; Ctrl/Cmd+0 sets the selection to NULL.
  */
-function attachSelection(wrap: HTMLElement, body: HTMLTableSectionElement, index: number, columnCount: number, editable: boolean): void {
+function attachSelection(wrap: HTMLElement, body: HTMLTableSectionElement, index: number, columnCount: number, editable: boolean, deletable: boolean): void {
   wrap.tabIndex = 0;
   wrap.dataset.index = String(index);
   // dbDeckDocument: a MongoDB collection view's grid offers Open Document.
   const isDocument = !!current?.table?.document && index === 0;
-  wrap.dataset.vscodeContext = JSON.stringify({ webviewSection: 'grid', dbDeckEditable: editable, dbDeckDocument: isDocument, preventDefaultContextMenuItems: true });
+  wrap.dataset.vscodeContext = JSON.stringify({
+    webviewSection: 'grid',
+    dbDeckEditable: editable,
+    dbDeckDeletable: deletable,
+    dbDeckDocument: isDocument,
+    preventDefaultContextMenuItems: true,
+  });
   wrap.setAttribute(
     'aria-label',
     editable ? 'Results grid. Enter or F2 edits a cell, Ctrl+A selects all, Ctrl+C copies.' : 'Results grid. Ctrl+A selects all, Ctrl+C copies.',
@@ -624,7 +643,7 @@ function openEditor(rowPos: number, screenCol: number): void {
   const visible = visibleOf(0);
   const col = visible[screenCol];
   const td = body?.rows[rowPos]?.cells[screenCol + 1];
-  if (!target || !td || col === undefined || target.readOnly.has(col)) return;
+  if (!target?.cells || !td || col === undefined || target.readOnly.has(col)) return;
   const existing = rowPos < target.result.rows.length;
   const insertIndex = rowPos - target.result.rows.length;
   if (existing && pending.deleted.has(rowPos)) return;
@@ -688,6 +707,7 @@ function runEditCommand(command: EditCommand): void {
   finishEditing?.();
   const target = editTarget();
   if (!target || confirm) return;
+  if (!target.cells && command !== 'deleteRows') return;
   const rowCount = target.result.rows.length;
   const visible = visibleOf(0);
   const range = selection?.index === 0 ? rangeOf(selection, visible.length) : undefined;
@@ -963,7 +983,7 @@ function detailTarget(): DetailTarget | undefined {
       col,
       name,
       value: editing ? shownValue(pending, row, col, original) : original,
-      editable: !!editing && !binary && !deleted && !confirm,
+      editable: !!editing?.cells && !binary && !deleted && !confirm,
       binary,
       existingRow: row,
       key: `${row}:${col}`,

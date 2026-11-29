@@ -1,3 +1,4 @@
+import type { DocumentChange } from './document/changes';
 import type { Duplex } from 'stream';
 import type { DesignChange } from './design/diff';
 import type { TableDesign } from './design/model';
@@ -136,7 +137,7 @@ export interface DocumentQuery {
   limit: number;
 }
 
-/** A MongoDB database's driver (`DbKind.family` 'document'). Read-only for now (phase 2 of the MongoDB plan). */
+/** A MongoDB database's driver (`DbKind.family` 'document'). */
 export interface DocumentDriver extends DatabaseDriver {
   /** Databases the user may see; system ones flagged. */
   listDatabases(): Promise<DocumentDatabase[]>;
@@ -151,6 +152,28 @@ export interface DocumentDriver extends DatabaseDriver {
   count(database: string, collection: string, filter?: string): Promise<string>;
   /** The database the connection names (its default), or '' when it has none. */
   defaultDatabase(): string;
+  /**
+   * Why a document read from the server can't be edited or deleted in DB Deck (its mongosh text wouldn't write it
+   * back exactly, or JavaScript reordered its fields), or undefined when it can.
+   */
+  editProblem(doc: Record<string, unknown>): string | undefined;
+  /**
+   * A document typed in mongosh notation, as BSON ready to write, field order kept. With `original` (an edit), its
+   * `_id` must be there and unchanged. Throws a readable error naming what's wrong.
+   */
+  documentFromText(text: string, original?: Record<string, unknown>): unknown;
+  /** Whether two BSON values are the same bytes (an edit that changes nothing). */
+  sameDocument(a: unknown, b: unknown): boolean;
+  /** Whether the server can run several changes in one transaction (a replica set or sharded cluster). */
+  supportsTransactions(): Promise<boolean>;
+  /**
+   * Writes the changes, each replace / delete only if the document is still exactly as read (else
+   * `DocumentConflict`). In one transaction where the server has them; otherwise one by one, stopping at the
+   * first conflict. Refused on read-only connections. Returns the `_id` of each inserted document, in order.
+   */
+  applyDocumentChanges(database: string, collection: string, changes: DocumentChange[]): Promise<unknown[]>;
+  /** One document by its `_id` (BSON value as read), or undefined. */
+  findById(database: string, collection: string, id: unknown): Promise<Record<string, unknown> | undefined>;
 }
 
 /** A schema (PostgreSQL) or database (MySQL) as the Connections tree lists it. */

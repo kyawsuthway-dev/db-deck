@@ -14,8 +14,11 @@ export interface TableViewState {
   where?: string;
   /** Column names and operators the WHERE box suggests. */
   hints: FilterHints;
-  /** Editable: the primary key and the columns that can't be edited. Otherwise why the table is read-only. */
-  edit: { key: string[]; readOnly: string[] } | { reason: string };
+  /**
+   * Editable: the primary key and the columns that can't be edited. Otherwise why the table is read-only.
+   * `documents`: a MongoDB collection, where the grid only deletes (documents are edited in their own tab).
+   */
+  edit: { key: string[]; readOnly: string[]; documents?: true } | { reason: string };
   /** Column names the user hid (remembered per table). */
   hidden: string[];
   /** Column types by name, for the detail pane. */
@@ -48,7 +51,15 @@ export type ResultsCommand =
    * Ask the user to confirm a save, inside the grid. `statements` are for reading only (Review SQL).
    * Apply sends `token` back; the extension runs only the change set it prepared under that token.
    */
-  | { type: 'confirmSave'; token: string; title: string; detail: string; statements: string[] }
+  | {
+      type: 'confirmSave';
+      token: string;
+      title: string;
+      detail: string;
+      statements: string[];
+      /** The Review button's label and the note above the statements (MongoDB commands instead of SQL). */
+      review?: { label: string; note: string };
+    }
   /** The save finished or failed: close the confirmation. */
   | { type: 'closeConfirm' }
   /** Hide the column whose header was right-clicked (VS Code's context menu). */
@@ -83,9 +94,11 @@ export type ResultsRequest =
   /** Cancel the run on screen (Running… or the table view's busy state). The extension cancels only that run. */
   | { type: 'cancel' }
   /** The document of this row (original index) of a MongoDB collection view, for Open Document. */
-  | { type: 'openDocument'; row: number };
+  | { type: 'openDocument'; row: number }
+  /** Insert Document… from a collection view's edit bar. */
+  | { type: 'insertDocument' };
 
-const REQUEST_TYPES = new Set(['page', 'sort', 'filter', 'export', 'copy', 'pending', 'save', 'applySave', 'cancelSave', 'hideColumns', 'count', 'copyValue', 'cancel', 'openDocument']);
+const REQUEST_TYPES = new Set(['page', 'sort', 'filter', 'export', 'copy', 'pending', 'save', 'applySave', 'cancelSave', 'hideColumns', 'count', 'copyValue', 'cancel', 'openDocument', 'insertDocument']);
 
 /** One reusable "Results" editor tab showing the latest run. */
 export class ResultsPanel implements vscode.Disposable {
@@ -93,9 +106,14 @@ export class ResultsPanel implements vscode.Disposable {
   private last?: ResultsMessage;
   private runId = 0;
   private readonly requests = new vscode.EventEmitter<Exclude<ResultsRequest, { type: 'ready' }>>();
+  private readonly closed = new vscode.EventEmitter<void>();
+  /** The save confirmation on screen, shown again when the webview reloads (it reloads whenever it's hidden). */
+  private shownConfirm?: Extract<ResultsCommand, { type: 'confirmSave' }>;
 
   /** Page and sort requests from the table view's controls. */
   readonly onDidRequest = this.requests.event;
+  /** The user closed the Results tab (a confirmation on it is gone). */
+  readonly onDidClose = this.closed.event;
 
   constructor(private readonly extensionUri: vscode.Uri) {}
 
@@ -140,14 +158,17 @@ export class ResultsPanel implements vscode.Disposable {
   }
 
   clearPending(): void {
+    this.shownConfirm = undefined;
     this.command({ type: 'clearPending' });
   }
 
-  confirmSave(token: string, title: string, detail: string, statements: string[]): void {
-    this.command({ type: 'confirmSave', token, title, detail, statements });
+  confirmSave(token: string, title: string, detail: string, statements: string[], review?: { label: string; note: string }): void {
+    this.shownConfirm = { type: 'confirmSave', token, title, detail, statements, review };
+    this.command(this.shownConfirm);
   }
 
   closeConfirm(): void {
+    this.shownConfirm = undefined;
     this.command({ type: 'closeConfirm' });
   }
 
@@ -179,10 +200,13 @@ export class ResultsPanel implements vscode.Disposable {
   dispose(): void {
     this.panel?.dispose();
     this.requests.dispose();
+    this.closed.dispose();
   }
 
   private post(message: ResultsMessage, column?: vscode.ViewColumn): void {
     this.last = message;
+    // New results replace the grid the confirmation belonged to (the webview drops it too).
+    this.shownConfirm = undefined;
     const panel = this.ensurePanel(column ?? vscode.ViewColumn.Beside);
     panel.title = message.title;
     void panel.webview.postMessage(message);
@@ -219,11 +243,17 @@ export class ResultsPanel implements vscode.Disposable {
       // The webview asks for data once its script loads, including after being hidden and shown again.
       if (msg?.type === 'ready') {
         if (this.last) void webview.postMessage(this.last);
+        if (this.shownConfirm) void webview.postMessage(this.shownConfirm);
       } else if (typeof msg?.type === 'string' && REQUEST_TYPES.has(msg.type)) {
+        if (msg.type === 'applySave' || msg.type === 'cancelSave') this.shownConfirm = undefined;
         this.requests.fire(msg as Exclude<ResultsRequest, { type: 'ready' }>);
       }
     });
-    panel.onDidDispose(() => (this.panel = undefined));
+    panel.onDidDispose(() => {
+      this.panel = undefined;
+      this.shownConfirm = undefined;
+      this.closed.fire();
+    });
     this.panel = panel;
     return panel;
   }

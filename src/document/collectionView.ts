@@ -1,11 +1,16 @@
 // A MongoDB collection in the Results grid (phase 2, decisions M2a–M5): 100 documents a page, a Filter box in
-// mongosh syntax, sort by a top-level field (then _id), Count, Cancel and the timeout, and Open Document. Read-only.
+// mongosh syntax, sort by a top-level field (then _id), Count, Cancel and the timeout, and Open Document. Edits
+// (phase 3a, P2–P6): document tabs (Open Document, Insert Document…) and the grid's Delete Rows, all written only
+// after Apply in the grid's confirmation, each document matched exactly as it was read.
 // QueryController owns it and hands it the panel's requests while a collection is on screen.
+import { randomUUID } from 'crypto';
 import * as vscode from 'vscode';
 import type { ConnectionManager } from '../connectionManager';
 import { CANCELLED, errorMessage } from '../drivers/common';
 import type { Cell, DocumentDriver, FilterHints, RunOptions, SortKey, StatementResult } from '../types';
 import type { ResultsPanel, ResultsRequest, TableViewState } from '../views/ResultsPanel';
+import { describeDocumentChanges, DocumentConflict, InvalidDocumentChanges, pendingDeletes, reviewCommands, type DocumentChange } from './changes';
+import { DocumentTabs, type DocumentTab, type SavedDocument } from './documentTabs';
 import { documentGrid } from './grid';
 import { shellText } from './values';
 
@@ -14,10 +19,10 @@ const PAGE_SIZE = 100;
 /** Hidden columns per collection, in the same workspaceState entry as tables (keys don't collide: `mongo:` prefix). */
 const HIDDEN_COLUMNS_KEY = 'dbDeck.hiddenColumns';
 const MAX_FILTER_LENGTH = 10_000;
-/** Open Document tabs whose text is kept. */
-const MAX_OPEN_DOCUMENTS = 50;
-/** The read-only document tabs (Open Document). */
-export const DOCUMENT_SCHEME = 'dbdeck-document';
+const REVIEW = {
+  label: 'Commands',
+  note: 'For review only. DB Deck runs these only if each document is still exactly as it was read. Running this text yourself skips that check.',
+};
 
 /** Query operators the Filter box suggests (instead of SQL's AND / OR / NOT). */
 const MONGO_OPERATORS = ['$eq', '$ne', '$gt', '$gte', '$lt', '$lte', '$in', '$nin', '$exists', '$type', '$regex', '$and', '$or', '$nor', '$not', '$elemMatch', '$size', '$all', '$expr', '$mod'];
@@ -55,17 +60,30 @@ export interface CollectionSource {
   columns: string[];
 }
 
+/** Changes waiting for Apply in the grid's confirmation; one at a time. */
+interface PreparedSave {
+  token: string;
+  view: CollectionView;
+  /** The page it was prepared on: if other results replace it, the save is void. */
+  shown: object;
+  changes: DocumentChange[];
+  summary: string;
+  /** A document tab's save waits for the outcome; the grid's deletes don't. */
+  settle?: (outcome: unknown[] | Error) => void;
+}
+
 type InTurn = <T>(
   info: { token: number; connectionId: string; label: string; sql: string },
   work: (options: RunOptions) => Promise<T>,
   showWaiting?: (waiting: boolean) => void,
 ) => Promise<T | undefined>;
 
-export class CollectionViews implements vscode.TextDocumentContentProvider, vscode.Disposable {
+export class CollectionViews implements vscode.Disposable {
   private view?: CollectionView;
-  private readonly documents = new Map<string, string>();
-  private opened = 0;
-  private readonly registration: vscode.Disposable;
+  private readonly tabs: DocumentTabs;
+  private prepared?: PreparedSave;
+  private saving = false;
+  private readonly panelClosed: vscode.Disposable;
   /** Column types of the page on screen, for the detail pane. */
   private types: Record<string, string> = {};
 
@@ -77,8 +95,11 @@ export class CollectionViews implements vscode.TextDocumentContentProvider, vsco
     private readonly inTurn: InTurn,
     /** Asks to discard pending table edits and clears the table view, before a collection takes the panel. */
     private readonly takePanel: () => Promise<boolean>,
+    /** Pending edits the grid holds (its Delete Rows). */
+    private readonly pendingCount: () => number,
   ) {
-    this.registration = vscode.workspace.registerTextDocumentContentProvider(DOCUMENT_SCHEME, this);
+    this.tabs = new DocumentTabs((tab, text) => this.saveTab(tab, text));
+    this.panelClosed = panel.onDidClose(() => this.dropPrepared('the Results panel was closed'));
   }
 
   get active(): boolean {
@@ -88,10 +109,12 @@ export class CollectionViews implements vscode.TextDocumentContentProvider, vsco
   /** Another view (a query, a table) took the panel. */
   close(): void {
     this.view = undefined;
+    this.dropPrepared('the Results panel shows something else now');
   }
 
-  async open(connectionId: string, database: string, collection: string, isView: boolean, system: boolean): Promise<void> {
+  async open(connectionId: string, database: string, collection: string, isView: boolean, system: boolean, column = vscode.ViewColumn.Active): Promise<void> {
     if (!(await this.takePanel())) return;
+    this.dropPrepared('another collection was opened');
     const name = this.manager.get(connectionId)?.name ?? '';
     this.view = {
       connectionId,
@@ -106,7 +129,7 @@ export class CollectionViews implements vscode.TextDocumentContentProvider, vsco
       plain: [],
       columns: [],
     };
-    await this.showPage(this.view, true);
+    await this.showPage(this.view, true, column);
   }
 
   source(): CollectionSource | undefined {
@@ -118,6 +141,24 @@ export class CollectionViews implements vscode.TextDocumentContentProvider, vsco
   handle(request: Exclude<ResultsRequest, { type: 'ready' }>): void {
     const view = this.view;
     if (!view) return;
+    switch (request.type) {
+      case 'save':
+        void this.prepareDeletes(view, request.changes);
+        return;
+      case 'applySave':
+        void this.apply(request.token);
+        return;
+      case 'cancelSave':
+        if (request.token === this.prepared?.token) this.dropPrepared('you cancelled in the Results panel');
+        return;
+      case 'insertDocument':
+        void this.insertDocument();
+        return;
+      default:
+        break;
+    }
+    // Anything that loads another page voids a confirmation on screen.
+    if (request.type === 'page' || request.type === 'filter' || request.type === 'sort') this.dropPrepared('the Results panel loaded another page');
     switch (request.type) {
       case 'page':
         if (!Number.isSafeInteger(request.offset) || request.offset < 0) return;
@@ -152,15 +193,34 @@ export class CollectionViews implements vscode.TextDocumentContentProvider, vsco
     void this.showPage(view, false);
   }
 
-  provideTextDocumentContent(uri: vscode.Uri): string {
-    return this.documents.get(uri.toString()) ?? '// This document is no longer open in DB Deck.';
+  /** Insert Document…: from a collection in the tree, or the collection on screen. */
+  async insertDocument(target?: { connectionId: string; database: string; collection: string; isView: boolean; system: boolean }): Promise<void> {
+    const t = target ?? this.view;
+    if (!t) return;
+    const reason = this.editReason(t);
+    if (reason) {
+      void vscode.window.showErrorMessage(`Can’t insert into ${t.database}.${t.collection}: ${reason}`);
+      return;
+    }
+    const text = `// Insert into ${t.database}.${t.collection}. Save (Ctrl+S) asks for confirmation in the Results panel; _id is made for you if you leave it out.\n{\n  \n}\n`;
+    await this.tabs.open({ connectionId: t.connectionId, database: t.database, collection: t.collection, mode: 'insert', text }, 'new document');
   }
 
   dispose(): void {
-    this.registration.dispose();
+    this.dropPrepared('DB Deck is closing');
+    this.panelClosed.dispose();
+    this.tabs.dispose();
   }
 
-  private async showPage(view: CollectionView, firstLoad: boolean): Promise<void> {
+  /** Why documents of this collection can't be changed, or undefined when they can (decision P6). */
+  private editReason(t: { connectionId: string; isView: boolean; system: boolean }): string | undefined {
+    if (this.manager.get(t.connectionId)?.readOnly) return 'This connection is read-only.';
+    if (t.isView) return 'Views can’t be edited.';
+    if (t.system) return 'System collections can’t be edited in DB Deck.';
+    return undefined;
+  }
+
+  private async showPage(view: CollectionView, firstLoad: boolean, column = vscode.ViewColumn.Active): Promise<void> {
     const text = queryText(view);
     let driver: DocumentDriver;
     try {
@@ -170,7 +230,7 @@ export class CollectionViews implements vscode.TextDocumentContentProvider, vsco
       else this.panel.showResults(this.panel.startRun(), view.label, [failed(text, err)], this.state(view, false));
       return;
     }
-    const token = firstLoad ? this.panel.showLoading(view.label, text, vscode.ViewColumn.Active) : this.panel.startRun();
+    const token = firstLoad ? this.panel.showLoading(view.label, text, column) : this.panel.startRun();
     const started = Date.now();
     let result: StatementResult;
     let hasMore = false;
@@ -216,7 +276,7 @@ export class CollectionViews implements vscode.TextDocumentContentProvider, vsco
       orderedByKey: true,
       where: view.filter,
       hints,
-      edit: { reason: view.isView ? 'Views can’t be edited.' : 'Editing MongoDB documents isn’t available yet.' },
+      edit: ((reason) => (reason ? { reason } : { key: ['_id'], readOnly: [], documents: true as const }))(this.editReason(view)),
       hidden: view.hidden.filter((h) => view.columns.includes(h)),
       types: this.types,
       total: view.total,
@@ -248,18 +308,203 @@ export class CollectionViews implements vscode.TextDocumentContentProvider, vsco
     await this.context.workspaceState.update(HIDDEN_COLUMNS_KEY, next);
   }
 
-  /** The whole document, read-only, in mongosh notation (decision M5); phase 3 makes it editable. */
+  /** The whole document in mongosh notation (M5), in a tab that saves through the confirmation when it's editable. */
   private async openDocument(view: CollectionView, row: unknown): Promise<void> {
     if (!Number.isSafeInteger(row) || (row as number) < 0 || (row as number) >= view.docs.length) return;
     const doc = view.docs[row as number];
-    const id = doc._id === undefined ? `document ${(row as number) + 1}` : shellText(doc._id).replace(/[^\w.-]+/g, '_');
-    const uri = vscode.Uri.from({ scheme: DOCUMENT_SCHEME, path: `/${view.database}.${view.collection}/${id}.js`, query: String(++this.opened) });
-    this.documents.set(uri.toString(), `// ${view.database}.${view.collection} — read-only (DB Deck)\n${shellText(doc, 2)}\n`);
-    // Keep the newest tabs' text only; an older tab reopened says it's gone (provideTextDocumentContent).
-    while (this.documents.size > MAX_OPEN_DOCUMENTS) this.documents.delete(this.documents.keys().next().value!);
-    const editor = await vscode.window.showTextDocument(uri, { preview: true, viewColumn: vscode.ViewColumn.Beside });
-    await vscode.languages.setTextDocumentLanguage(editor.document, 'javascript');
+    let reason = this.editReason(view);
+    if (!reason) {
+      try {
+        reason = (await this.manager.getDocumentDriver(view.connectionId)).editProblem(doc);
+      } catch (err) {
+        reason = errorMessage(err);
+      }
+    }
+    const name = doc._id === undefined ? `document ${(row as number) + 1}` : shellText(doc._id);
+    await this.tabs.open(
+      {
+        connectionId: view.connectionId,
+        database: view.database,
+        collection: view.collection,
+        mode: reason ? 'read' : 'edit',
+        original: doc,
+        text: documentText(view.database, view.collection, doc, reason),
+      },
+      name,
+    );
   }
+
+  /**
+   * A document tab's Save: parse, bring its collection into the panel, confirm there, write. Throws when nothing was
+   * saved (VS Code shows the message and the tab keeps the text).
+   */
+  private async saveTab(tab: DocumentTab, text: string): Promise<SavedDocument | undefined> {
+    const where = `${tab.database}.${tab.collection}`;
+    const reason = this.editReason({ connectionId: tab.connectionId, isView: false, system: false });
+    if (reason) throw new Error(`Not saved: ${reason}`);
+    const driver = await this.manager.getDocumentDriver(tab.connectionId);
+    let doc: unknown;
+    try {
+      doc = driver.documentFromText(text, tab.mode === 'edit' ? tab.original : undefined);
+    } catch (err) {
+      throw new Error(`Not saved: ${errorMessage(err)}`);
+    }
+    if (tab.mode === 'edit' && driver.sameDocument(doc, tab.original)) return undefined;
+    const display = withoutComments(text);
+    const change: DocumentChange =
+      tab.mode === 'edit' ? { kind: 'replace', original: tab.original!, replacement: doc, display } : { kind: 'insert', document: doc, display };
+
+    // Beside the document tab, if the Results panel has to be opened again.
+    if (!this.showing(tab)) await this.open(tab.connectionId, tab.database, tab.collection, false, false, vscode.ViewColumn.Beside);
+    const view = this.view;
+    const shown = this.panel.lastResults();
+    if (!view || !this.showing(tab) || !shown?.table || shown.results[0]?.error) {
+      throw new Error(`Not saved: ${where} couldn’t be shown in the Results panel to confirm the change.`);
+    }
+    if (this.pendingCount() > 0) throw new Error('Not saved: save or discard the deletes waiting in the Results panel first.');
+
+    const ids = await new Promise<unknown[]>((resolve, reject) => {
+      void this.confirm(view, shown, [change], (outcome) => (outcome instanceof Error ? reject(outcome) : resolve(outcome))).catch(reject);
+    });
+    const id = change.kind === 'replace' ? change.original._id : ids[0];
+    const stored = await driver.findById(tab.database, tab.collection, id).catch(() => undefined);
+    return stored && { original: stored, text: documentText(tab.database, tab.collection, stored, undefined) };
+  }
+
+  /** Save in the grid: its pending Delete Rows. */
+  private async prepareDeletes(view: CollectionView, input: unknown): Promise<void> {
+    if (this.saving) return;
+    const shown = this.panel.lastResults();
+    if (!shown?.table || shown.results[0]?.error || this.view !== view) return;
+    const reason = this.editReason(view);
+    if (reason) {
+      void vscode.window.showErrorMessage(reason);
+      return;
+    }
+    let rows: number[];
+    try {
+      rows = pendingDeletes(input, view.docs.length);
+    } catch (err) {
+      void vscode.window.showErrorMessage(err instanceof InvalidDocumentChanges ? err.message : errorMessage(err));
+      return;
+    }
+    if (!rows.length) {
+      void vscode.window.showInformationMessage('There are no changes to save.');
+      return;
+    }
+    let driver: DocumentDriver;
+    try {
+      driver = await this.manager.getDocumentDriver(view.connectionId);
+    } catch (err) {
+      void vscode.window.showErrorMessage(`DB Deck: ${errorMessage(err)}`);
+      return;
+    }
+    for (const row of rows) {
+      const problem = driver.editProblem(view.docs[row]);
+      if (problem) {
+        void vscode.window.showErrorMessage(`Row ${view.offset + row + 1} can’t be deleted in DB Deck. ${problem}`);
+        return;
+      }
+    }
+    await this.confirm(view, shown, rows.map((row) => ({ kind: 'delete', original: view.docs[row] })));
+  }
+
+  /** Shows the grid's confirmation for these changes; `settle` hears the outcome (a document tab waits for it). */
+  private async confirm(view: CollectionView, shown: object, changes: DocumentChange[], settle?: PreparedSave['settle']): Promise<void> {
+    this.dropPrepared('another save was started');
+    const driver = await this.manager.getDocumentDriver(view.connectionId);
+    const transaction = changes.length > 1 && (await driver.supportsTransactions());
+    if (this.panel.lastResults() !== shown || this.view !== view) {
+      settle?.(new Error('Not saved: the Results panel moved on before the confirmation could be shown.'));
+      return;
+    }
+    const summary = describeDocumentChanges(changes);
+    const token = randomUUID();
+    this.prepared = { token, view, shown, changes, summary, settle };
+    const detail =
+      changes.length === 1
+        ? 'If the document was changed or deleted since it was read, nothing is saved.'
+        : transaction
+          ? 'All changes run in one transaction. If any document was changed or deleted since it was read, nothing is saved.'
+          : 'This server has no transactions: changes run one by one and stop at the first document that was changed or deleted since it was read; the ones before it stay saved.';
+    this.panel.confirmSave(token, `Apply ${summary} to ${view.database}.${view.collection}?`, detail, reviewCommands(view.collection, changes), REVIEW);
+  }
+
+  private async apply(token: unknown): Promise<void> {
+    const prepared = this.prepared;
+    if (this.saving || !prepared || typeof token !== 'string' || token !== prepared.token) return;
+    // One Apply per confirmation.
+    this.prepared = undefined;
+    const { view } = prepared;
+    const where = `${view.database}.${view.collection}`;
+    if (this.panel.lastResults() !== prepared.shown || this.view !== view) {
+      this.panel.closeConfirm();
+      prepared.settle?.(new Error('Not saved: the Results panel moved on.'));
+      return;
+    }
+    // The connection may have been made read-only since the confirmation was shown.
+    const reason = this.editReason(view);
+    if (reason) {
+      this.panel.closeConfirm();
+      prepared.settle?.(new Error(`Not saved: ${reason}`));
+      if (!prepared.settle) void vscode.window.showErrorMessage(reason);
+      return;
+    }
+    this.saving = true;
+    try {
+      const ids = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Saving changes to ${where}…` }, async () =>
+        (await this.manager.getDocumentDriver(view.connectionId)).applyDocumentChanges(view.database, view.collection, prepared.changes),
+      );
+      if (!prepared.settle) this.panel.clearPending();
+      view.total = undefined;
+      prepared.settle?.(ids);
+      void this.showPage(view, false);
+      void vscode.window.showInformationMessage(`Saved ${prepared.summary} to ${where}.`);
+    } catch (err) {
+      this.panel.closeConfirm();
+      if (prepared.settle) {
+        prepared.settle(new Error(`Not saved: ${errorMessage(err)}`));
+      } else if (err instanceof DocumentConflict) {
+        // Pending deletes stay, so the user can decide: reload (losing them) or keep them and discard later.
+        const reload = await vscode.window.showErrorMessage(err.message, 'Discard Changes and Reload');
+        if (reload && this.view === view) {
+          this.panel.clearPending();
+          void this.showPage(view, false);
+        }
+      } else {
+        void vscode.window.showErrorMessage(`Save failed: ${errorMessage(err)}`);
+      }
+    } finally {
+      this.saving = false;
+    }
+  }
+
+  /** Forgets the confirmation on screen; a document tab waiting for it hears why nothing was saved. */
+  private dropPrepared(why: string): void {
+    const prepared = this.prepared;
+    if (!prepared) return;
+    this.prepared = undefined;
+    prepared.settle?.(new Error(`Not saved: ${why}.`));
+  }
+
+  /** Whether the tab's collection is the one on screen. */
+  private showing(tab: DocumentTab): boolean {
+    const v = this.view;
+    return !!v && v.connectionId === tab.connectionId && v.database === tab.database && v.collection === tab.collection;
+  }
+}
+
+/** A document tab's text: a comment saying what Save does (or why it can't), then the document (M2a notation). */
+function documentText(database: string, collection: string, doc: Record<string, unknown>, readOnlyReason: string | undefined): string {
+  const head = readOnlyReason
+    ? `// ${database}.${collection}: read-only in DB Deck. ${readOnlyReason}`
+    : `// ${database}.${collection}. Save (Ctrl+S) asks for confirmation in the Results panel before anything is written.`;
+  return `${head}\n${shellText(doc, 2)}\n`;
+}
+
+/** The typed document without its leading comment lines, for Review. */
+function withoutComments(text: string): string {
+  return text.replace(/^(\s*\/\/[^\n]*\n)+/, '').trim();
 }
 
 /** The query as mongosh would write it, for the loading view and the result header. */
