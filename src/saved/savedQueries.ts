@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import type { ConnectionManager } from '../connectionManager';
 import { errorMessage } from '../drivers/common';
 import type { QueryController } from '../query/runQuery';
-import { connectionOfPath, extensionOf, fileNameOf, nameProblem, queryNameOf, sameName } from './names';
+import { connectionOfPath, extensionOf, fileNameOf, nameProblem, QUERY_EXTENSIONS, queryNameOf, sameName, type QueryExtension } from './names';
 
 /** id → last known name, so queries of removed connections can still say whose they were. */
 const NAMES_KEY = 'dbDeck.savedQueryConnections';
@@ -23,7 +23,7 @@ export interface SavedQueryGroup {
 
 /**
  * Saved queries are real files in DB Deck's storage: `<globalStorage>/queries/<connectionId>/<name>.sql`, or `.js`
- * for MongoDB (its editors' language).
+ * for MongoDB and `.redis` for Redis (their editors' languages).
  * VS Code's editor does the editing and saving; a file is linked to the connection of its folder.
  * File access goes through vscode.workspace.fs, so it works in remote sessions too.
  */
@@ -108,7 +108,8 @@ export class SavedQueries implements vscode.Disposable {
     });
     if (name === undefined) return;
 
-    const uri = vscode.Uri.joinPath(folder, fileNameOf(name, doc.languageId === 'sql' ? 'sql' : 'js'));
+    const extension = (Object.keys(QUERY_EXTENSIONS) as QueryExtension[]).find((x) => QUERY_EXTENSIONS[x].language === doc.languageId) ?? 'sql';
+    const uri = vscode.Uri.joinPath(folder, fileNameOf(name, extension));
     const text = doc.getText();
     try {
       await vscode.workspace.fs.createDirectory(folder);
@@ -151,7 +152,7 @@ export class SavedQueries implements vscode.Disposable {
       void vscode.window.showInformationMessage('This saved query is empty.');
       return;
     }
-    await this.queries.runSqlOn(this.queries.connectionFor(doc), sql, extensionOf(query.uri.path) === 'js' ? 'document' : 'sql');
+    await this.queries.runSqlOn(this.queries.connectionFor(doc), sql, QUERY_EXTENSIONS[extensionOf(query.uri.path) ?? 'sql'].family);
   }
 
   async rename(query: SavedQuery): Promise<void> {

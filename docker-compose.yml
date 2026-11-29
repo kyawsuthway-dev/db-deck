@@ -94,8 +94,29 @@ services:
       interval: 5s
       start_period: 30s
 
+  # Redis 8 (opt-in, `task up:redis`, compose profile "redis"): the default user's password is DbDeck-redis-2026,
+  # `reader` / `reader` may only read; TLS on 6380 with a self-signed certificate (docker/redis/start.sh). Database 0
+  # is seeded from docker/seed/redis.sh on an empty volume; smoke tests write only under dbdeck:smoke:* in database 9.
+  redis:
+    # redis:8 plus openssl, for the certificate (docker/redis/Dockerfile).
+    build: ./docker/redis
+    profiles: ["redis"]
+    entrypoint: ["bash", "/docker/start.sh"]
+    ports:
+      - "6379:6379"
+      - "6380:6380"
+    volumes:
+      - ./docker/redis/start.sh:/docker/start.sh:ro
+      - ./docker/seed/redis.sh:/docker/seed.sh:ro
+      - redisdata:/data
+    healthcheck:
+      # Healthy once the seed has finished (the key it sets last).
+      test: ["CMD-SHELL", "redis-cli -a DbDeck-redis-2026 --no-auth-warning exists dbdeck:seeded | grep -qx 1"]
+      interval: 5s
+      start_period: 30s
+
   # Test SSH server, for the SSH tunnel. Log in as dbdeck/dbdeck at localhost:2222;
-  # through it, the databases are postgres:5432, mysql:3306, sqlserver:1433, oracle:1521 and mongo:27017.
+  # through it, the databases are postgres:5432, mysql:3306, sqlserver:1433, oracle:1521, mongo:27017 and redis:6379.
   sshd:
     build: ./docker/sshd
     ports:
@@ -107,3 +128,4 @@ volumes:
   mssqldata:
   oradata:
   mongodata:
+  redisdata:

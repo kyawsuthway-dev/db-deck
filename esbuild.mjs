@@ -50,6 +50,7 @@ const LIBRARY_BUNDLES = {
   // initOracleClient(), through computed paths, so nothing native is bundled or loaded.
   './oracleLib': ['oracle', 'src/drivers/oracleLib.ts'],
   './mongodbLib': ['mongodb', 'src/drivers/mongodbLib.ts'],
+  './redisLib': ['redis', 'src/drivers/redisLib.ts'],
 };
 
 /** In the extension bundle, `import('pg')` becomes `require('./pg.js')` of the separate file (and so on). */

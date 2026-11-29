@@ -3,7 +3,7 @@ import { createDriver, DB_FAMILY, isSqlConnection, SERVER_TOOLS, typeLabel, USES
 import { errorMessage } from './drivers/common';
 import type { EnvConnections } from './env/envConnections';
 import { SshTunnel } from './ssh/sshTunnel';
-import type { ConnectionConfig, ConnectionScope, DatabaseDriver, DocumentDriver, Driver, ServerTools, StreamOpener } from './types';
+import type { ConnectionConfig, ConnectionScope, DatabaseDriver, DocumentDriver, Driver, KeyValueDriver, ServerTools, StreamOpener } from './types';
 
 const CONNECTIONS_KEY = 'dbDeck.connections';
 /** Connections saved for this workspace only: private VS Code storage, never a file in the project. */
@@ -189,6 +189,12 @@ export class ConnectionManager implements vscode.Disposable {
   }
 
   /** A connected MongoDB driver (`DbKind.family` 'document'); other connections are refused. */
+  async getKeyValueDriver(id: string): Promise<KeyValueDriver> {
+    const config = this.get(id);
+    if (config && DB_FAMILY[config.type] !== 'keyvalue') throw new Error(`This is for Redis connections, not ${typeLabel(config.type)}.`);
+    return (await this.openDriver(id)) as KeyValueDriver;
+  }
+
   /** Explain and the Server panel's driver, for families that have them (`SERVER_TOOLS.tools`). */
   async getTools(id: string): Promise<ServerTools> {
     const config = this.get(id);
@@ -249,6 +255,8 @@ export class ConnectionManager implements vscode.Disposable {
       // A SQL connection also proves it can read the catalog; a MongoDB one that it can list databases.
       if (isSqlConnection(config)) await (driver as Driver).listTables();
       else if (DB_FAMILY[config.type] === 'document') await (driver as DocumentDriver).listDatabases();
+      // Redis: that the login may scan its database.
+      else await (driver as KeyValueDriver).scanKeys((driver as KeyValueDriver).defaultDatabase(), '*', '0', 1);
     } finally {
       await driver.close().catch(() => undefined);
       tunnel?.close();

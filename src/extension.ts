@@ -8,11 +8,14 @@ import { ResultsExporter } from './export/exportResults';
 import { QueryHistory } from './history/queryHistory';
 import { PAGE_SIZE, QueryController } from './query/runQuery';
 import { DB_FAMILY, EDITOR_LANGUAGE, offerHiddenKinds } from './drivers';
+import { errorMessage } from './drivers/common';
 import { SqlEditor } from './query/sqlEditor';
 import { MongoEditor } from './document/mongoEditor';
 import { SavedQueries } from './saved/savedQueries';
 import { ConnectionFolderNode, ConnectionNode, ConnectionsTree, DatabaseNode, EnvGroupNode, FolderNode, SchemaNode, ObjectNode, TableNode, tableLabel, type TreeNode } from './tree/ConnectionsTree';
 import { CollectionNode, MongoDatabaseNode } from './tree/documentTree';
+import { AllDatabasesNode, KeyNode, LoadMoreKeysNode, RedisDatabaseNode } from './tree/keyTree';
+import { KeyViews } from './keyvalue/keyView';
 import { ObjectCommands } from './tree/objectCommands';
 import { HistoryNode, HistoryTree } from './tree/HistoryTree';
 import { SavedQueriesTree, SavedQueryNode } from './tree/SavedQueriesTree';
@@ -37,6 +40,7 @@ export function activate(context: vscode.ExtensionContext) {
   const tree = new ConnectionsTree(manager, context.extensionUri);
   const panel = new ResultsPanel(context.extensionUri);
   const queries = new QueryController(context, manager, panel);
+  const keyViews = new KeyViews(manager, queries);
   const exporter = new ResultsExporter(manager, panel, queries);
   const editor = new TableEditor(manager, panel, queries);
   const sqlEditor = new SqlEditor(manager, queries);
@@ -187,7 +191,8 @@ export function activate(context: vscode.ExtensionContext) {
       // Editor suggestions reload the schema too.
       sqlEditor.clearSchema(node instanceof ConnectionNode ? node.config.id : node instanceof TableNode ? node.connectionId : undefined);
       mongoEditor.clear();
-      tree.refresh(node);
+      // Redis databases read their keys again.
+      tree.reload(node);
     }),
 
     command('disconnect', async (node?: ConnectionNode) => {
@@ -196,7 +201,7 @@ export function activate(context: vscode.ExtensionContext) {
       await manager.disconnect(node.config.id);
     }),
 
-    command('newQuery', async (node?: ConnectionNode | DatabaseNode | SchemaNode | TableNode | MongoDatabaseNode) => {
+    command('newQuery', async (node?: ConnectionNode | DatabaseNode | SchemaNode | TableNode | MongoDatabaseNode | RedisDatabaseNode) => {
       if (node instanceof TableNode) {
         const driver = await manager.getDriver(node.connectionId);
         await queries.newQuery(node.connectionId, driver.previewSql(node.table, { limit: PAGE_SIZE, offset: 0, orderBy: [] }));
@@ -207,6 +212,9 @@ export function activate(context: vscode.ExtensionContext) {
         await queries.newQuery(node.connectionId, note);
       } else if (node instanceof DatabaseNode) {
         await queries.newQuery(node.connectionId);
+      } else if (node instanceof RedisDatabaseNode) {
+        // The editor runs on the connection's own database (menus offer New Query only there; never SELECT).
+        await queries.newQuery(node.connectionId);
       } else if (node instanceof MongoDatabaseNode) {
         // The editor's statements run on the database of the `use` above them (shellStatement.ts runText).
         await queries.newQuery(node.connectionId, `use ${node.name}\n\n`);
@@ -214,7 +222,7 @@ export function activate(context: vscode.ExtensionContext) {
         await queries.newQuery(node?.config.id);
       }
     }),
-    command('openSavedQuery', async (node?: DatabaseNode | SchemaNode | MongoDatabaseNode) => {
+    command('openSavedQuery', async (node?: DatabaseNode | SchemaNode | MongoDatabaseNode | RedisDatabaseNode) => {
       // Every connection with query editors, .env ones too (pickConnection leaves them out: it's for editing and removing).
       const connectionId =
         node?.connectionId ??
@@ -242,6 +250,37 @@ export function activate(context: vscode.ExtensionContext) {
       return queries.collections.open(node.connectionId, node.database, node.info.name, node.info.kind === 'view', node.system);
     }),
     command('openDocument', () => panel.requestDocument()),
+    // Redis keys in the tree.
+    command('previewKey', (node?: KeyNode) => node instanceof KeyNode && keyViews.show(node)),
+    command('loadMoreKeys', async (node?: LoadMoreKeysNode) => {
+      if (!(node instanceof LoadMoreKeysNode)) return;
+      try {
+        await tree.keys.load(node.connectionId, node.database);
+      } catch (err) {
+        void vscode.window.showErrorMessage(`DB Deck: ${errorMessage(err)}`);
+      }
+      tree.refresh(node.parent);
+    }),
+    command('filterKeys', async (node?: RedisDatabaseNode) => {
+      if (!(node instanceof RedisDatabaseNode)) return;
+      const current = tree.keys.pattern(node.connectionId, node.database.index);
+      const pattern = await vscode.window.showInputBox({
+        title: `Filter Keys · db${node.database.index}`,
+        prompt: 'A SCAN MATCH pattern: * any characters, ? one, [abc] one of them. Empty shows every key.',
+        value: current || '*',
+        placeHolder: 'app:user:*',
+        ignoreFocusOut: true,
+        validateInput: (v) => (v.length > 1000 ? 'At most 1,000 characters.' : undefined),
+      });
+      if (pattern === undefined) return;
+      tree.keys.setPattern(node.connectionId, node.database.index, pattern.trim() === '*' ? '' : pattern.trim());
+      tree.refresh(node);
+    }),
+    command('showAllDatabases', (node?: AllDatabasesNode) => {
+      if (!(node instanceof AllDatabasesNode)) return;
+      tree.keys.showAll(node.connectionId);
+      tree.refresh(node.parent);
+    }),
     command('insertDocument', (node?: CollectionNode) =>
       queries.collections.insertDocument(
         node instanceof CollectionNode

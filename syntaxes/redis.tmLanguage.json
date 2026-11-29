@@ -1,0 +1,29 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Redis",
+  "scopeName": "source.redis",
+  "comment": "DB Deck's Redis command editor: one command per line, quoted as redis-cli quotes, // comment lines.",
+  "patterns": [
+    { "name": "comment.line.double-slash.redis", "match": "^\\s*//.*$" },
+    {
+      "match": "^\\s*([A-Za-z][A-Za-z0-9_.]*)(?:\\s+(?i:(GET|SET|LIST|INFO|ID|KILL|SETNAME|GETNAME|USAGE|STATS|DOCTOR|STREAM|GROUPS|CONSUMERS|CREATE|DESTROY|FLUSH|DELETE|LOAD|LOADEX|UNLOAD|LEN|LATEST|HISTORY|REWRITE|RESETSTAT|SETUSER|DELUSER|ENCODING|FREQ|IDLETIME|REFCOUNT|COUNT|DOCS))\\b)?",
+      "captures": {
+        "1": { "name": "keyword.other.command.redis" },
+        "2": { "name": "keyword.other.subcommand.redis" }
+      }
+    },
+    {
+      "name": "string.quoted.double.redis",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [{ "name": "constant.character.escape.redis", "match": "\\\\(x[0-9A-Fa-f]{2}|.)" }]
+    },
+    {
+      "name": "string.quoted.single.redis",
+      "begin": "'",
+      "end": "'",
+      "patterns": [{ "name": "constant.character.escape.redis", "match": "\\\\'" }]
+    },
+    { "name": "constant.numeric.redis", "match": "(?<=\\s)[-+]?(\\d+(\\.\\d+)?([eE][-+]?\\d+)?|inf)(?=\\s|$)" }
+  ]
+}

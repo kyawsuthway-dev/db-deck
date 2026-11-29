@@ -104,6 +104,10 @@
       { "command": "dbDeck.previewCollection", "title": "Show Documents", "category": "DB Deck", "icon": "$(table)" },
       { "command": "dbDeck.openDocument", "title": "Open Document", "category": "DB Deck" },
       { "command": "dbDeck.insertDocument", "title": "Insert Document…", "category": "DB Deck" },
+      { "command": "dbDeck.previewKey", "title": "Show Value", "category": "DB Deck", "icon": "$(table)" },
+      { "command": "dbDeck.loadMoreKeys", "title": "Load More Keys", "category": "DB Deck" },
+      { "command": "dbDeck.filterKeys", "title": "Filter Keys…", "category": "DB Deck", "icon": "$(filter)" },
+      { "command": "dbDeck.showAllDatabases", "title": "Show All Databases", "category": "DB Deck" },
       { "command": "dbDeck.explain", "title": "Explain", "category": "DB Deck" },
       { "command": "dbDeck.explainAnalyze", "title": "Explain Analyze", "category": "DB Deck" },
       { "command": "dbDeck.explainStatement", "title": "Explain Statement", "category": "DB Deck" },
@@ -179,10 +183,10 @@
         { "command": "dbDeck.disconnect", "when": "view == dbDeck.connections && viewItem =~ /^connection\\.connected/", "group": "inline@1" },
         { "command": "dbDeck.editConnection", "when": "view == dbDeck.connections && viewItem =~ /^connection(\\.connected)?(\\.server)?(\\.(document|keyvalue))?$/", "group": "inline@2" },
         { "command": "dbDeck.refresh", "when": "view == dbDeck.connections && viewItem =~ /^connection/", "group": "inline@3" },
-        { "command": "dbDeck.newQuery", "when": "view == dbDeck.connections && viewItem =~ /^(database|schema\\.database(\\.system)?|mongoDatabase(\\.system)?)$/", "group": "inline@1" },
-        { "command": "dbDeck.openSavedQuery", "when": "view == dbDeck.connections && viewItem =~ /^(database|schema\\.database(\\.system)?|mongoDatabase(\\.system)?)$/", "group": "inline@2" },
-        { "command": "dbDeck.newQuery", "when": "view == dbDeck.connections && viewItem =~ /^(database|schema\\.database(\\.system)?|mongoDatabase(\\.system)?)$/", "group": "1_query@1" },
-        { "command": "dbDeck.openSavedQuery", "when": "view == dbDeck.connections && viewItem =~ /^(database|schema\\.database(\\.system)?|mongoDatabase(\\.system)?)$/", "group": "1_query@2" },
+        { "command": "dbDeck.newQuery", "when": "view == dbDeck.connections && viewItem =~ /^(database|schema\\.database(\\.system)?|mongoDatabase(\\.system)?|redisDatabase\\.own)$/", "group": "inline@1" },
+        { "command": "dbDeck.openSavedQuery", "when": "view == dbDeck.connections && viewItem =~ /^(database|schema\\.database(\\.system)?|mongoDatabase(\\.system)?|redisDatabase\\.own)$/", "group": "inline@2" },
+        { "command": "dbDeck.newQuery", "when": "view == dbDeck.connections && viewItem =~ /^(database|schema\\.database(\\.system)?|mongoDatabase(\\.system)?|redisDatabase\\.own)$/", "group": "1_query@1" },
+        { "command": "dbDeck.openSavedQuery", "when": "view == dbDeck.connections && viewItem =~ /^(database|schema\\.database(\\.system)?|mongoDatabase(\\.system)?|redisDatabase\\.own)$/", "group": "1_query@2" },
         { "command": "dbDeck.newQuery", "when": "view == dbDeck.connections && viewItem =~ /^connection(?!.*\\.(document|keyvalue)(\\.|$))/", "group": "1_query@1" },
         { "command": "dbDeck.refresh", "when": "view == dbDeck.connections && viewItem =~ /^connection/", "group": "2_manage@1" },
         { "command": "dbDeck.disconnect", "when": "view == dbDeck.connections && viewItem =~ /^connection\\.connected/", "group": "2_manage@2" },
@@ -215,6 +219,11 @@
         { "command": "dbDeck.previewCollection", "when": "view == dbDeck.connections && viewItem =~ /^collection/", "group": "1_query@1" },
         { "command": "dbDeck.insertDocument", "when": "view == dbDeck.connections && viewItem == collection", "group": "1_query@2" },
         { "command": "dbDeck.refresh", "when": "view == dbDeck.connections && viewItem =~ /^(mongoDatabase|collection)/", "group": "2_manage@1" },
+        { "command": "dbDeck.previewKey", "when": "view == dbDeck.connections && viewItem == redisKey", "group": "inline@1" },
+        { "command": "dbDeck.previewKey", "when": "view == dbDeck.connections && viewItem == redisKey", "group": "1_query@1" },
+        { "command": "dbDeck.filterKeys", "when": "view == dbDeck.connections && viewItem =~ /^redisDatabase/", "group": "inline@3" },
+        { "command": "dbDeck.filterKeys", "when": "view == dbDeck.connections && viewItem =~ /^redisDatabase/", "group": "1_query@3" },
+        { "command": "dbDeck.refresh", "when": "view == dbDeck.connections && viewItem =~ /^redisDatabase/", "group": "2_manage@1" },
         { "command": "dbDeck.newQuery", "when": "view == dbDeck.connections && viewItem =~ /^(table|view)(\\.system)?$/", "group": "1_query@2" },
         { "submenu": "dbDeck.generateSql", "when": "view == dbDeck.connections && viewItem =~ /^(table|view)(\\.system)?$/", "group": "1_query@3" },
         { "command": "dbDeck.showDdl", "when": "view == dbDeck.connections && viewItem =~ /^(table|view|function|procedure|sequence|package|index|trigger)(\\.system)?$/", "group": "1_query@4" },
@@ -237,13 +246,13 @@
         { "command": "dbDeck.generateDelete", "when": "viewItem == table", "group": "1_sql@4" }
       ],
       "editor/title": [
-        { "command": "dbDeck.runAll", "when": "(editorLangId == sql || editorLangId == javascript && dbDeck.editorLinked)", "group": "navigation@1" },
-        { "command": "dbDeck.saveQuery", "when": "(editorLangId == sql || editorLangId == javascript && dbDeck.editorLinked)", "group": "navigation@2" }
+        { "command": "dbDeck.runAll", "when": "(editorLangId == sql || (editorLangId == javascript || editorLangId == redis) && dbDeck.editorLinked)", "group": "navigation@1" },
+        { "command": "dbDeck.saveQuery", "when": "(editorLangId == sql || (editorLangId == javascript || editorLangId == redis) && dbDeck.editorLinked)", "group": "navigation@2" }
       ],
       "editor/context": [
-        { "command": "dbDeck.saveQuery", "when": "(editorLangId == sql || editorLangId == javascript && dbDeck.editorLinked)", "group": "1_dbDeck@1" },
-        { "command": "dbDeck.explain", "when": "(editorLangId == sql || editorLangId == javascript && dbDeck.editorLinked)", "group": "1_dbDeck@3" },
-        { "command": "dbDeck.explainAnalyze", "when": "(editorLangId == sql || editorLangId == javascript && dbDeck.editorLinked)", "group": "1_dbDeck@4" },
+        { "command": "dbDeck.saveQuery", "when": "(editorLangId == sql || (editorLangId == javascript || editorLangId == redis) && dbDeck.editorLinked)", "group": "1_dbDeck@1" },
+        { "command": "dbDeck.explain", "when": "(editorLangId == sql || (editorLangId == javascript || editorLangId == redis) && dbDeck.editorLinked)", "group": "1_dbDeck@3" },
+        { "command": "dbDeck.explainAnalyze", "when": "(editorLangId == sql || (editorLangId == javascript || editorLangId == redis) && dbDeck.editorLinked)", "group": "1_dbDeck@4" },
         { "command": "dbDeck.runSqlFile", "when": "editorLangId == sql && resourceScheme == file", "group": "1_dbDeck@2" }
       ],
       "explorer/context": [
@@ -270,6 +279,10 @@
         { "command": "dbDeck.previewCollection", "when": "false" },
         { "command": "dbDeck.openDocument", "when": "false" },
         { "command": "dbDeck.insertDocument", "when": "false" },
+        { "command": "dbDeck.previewKey", "when": "false" },
+        { "command": "dbDeck.loadMoreKeys", "when": "false" },
+        { "command": "dbDeck.filterKeys", "when": "false" },
+        { "command": "dbDeck.showAllDatabases", "when": "false" },
         { "command": "dbDeck.runStatement", "when": "false" },
         { "command": "dbDeck.explainStatement", "when": "false" },
         { "command": "dbDeck.erDiagram", "when": "false" },
@@ -315,13 +328,33 @@
         { "command": "dbDeck.setNull", "when": "false" },
         { "command": "dbDeck.deleteRows", "when": "false" },
         { "command": "dbDeck.addRow", "when": "false" },
-        { "command": "dbDeck.runQuery", "when": "(editorLangId == sql || editorLangId == javascript && dbDeck.editorLinked)" },
+        { "command": "dbDeck.runQuery", "when": "(editorLangId == sql || (editorLangId == javascript || editorLangId == redis) && dbDeck.editorLinked)" },
         { "command": "dbDeck.selectConnection", "when": "editorLangId == sql" }
       ]
     },
+    "languages": [
+      {
+        "id": "redis",
+        "aliases": ["Redis", "redis"],
+        "extensions": [".redis"],
+        "configuration": "./syntaxes/redis.language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "redis",
+        "scopeName": "source.redis",
+        "path": "./syntaxes/redis.tmLanguage.json"
+      }
+    ],
     "configuration": {
       "title": "DB Deck",
       "properties": {
+        "dbDeck.redis.keySeparator": {
+          "type": "string",
+          "default": ":",
+          "markdownDescription": "How the Connections tree groups Redis keys into folders: `app:user:1` shows under **app › user**. Empty shows every key on its own."
+        },
         "dbDeck.history.enabled": {
           "type": "boolean",
           "default": true,
@@ -346,19 +379,19 @@
         "command": "dbDeck.runQuery",
         "key": "ctrl+enter",
         "mac": "cmd+enter",
-        "when": "editorTextFocus && (editorLangId == sql || editorLangId == javascript) && dbDeck.editorLinked"
+        "when": "editorTextFocus && (editorLangId == sql || editorLangId == javascript || editorLangId == redis) && dbDeck.editorLinked"
       },
       {
         "command": "dbDeck.runAll",
         "key": "ctrl+shift+enter",
         "mac": "cmd+shift+enter",
-        "when": "editorTextFocus && (editorLangId == sql || editorLangId == javascript) && dbDeck.editorLinked"
+        "when": "editorTextFocus && (editorLangId == sql || editorLangId == javascript || editorLangId == redis) && dbDeck.editorLinked"
       },
       {
         "command": "dbDeck.saveQuery",
         "key": "ctrl+s",
         "mac": "cmd+s",
-        "when": "editorTextFocus && (editorLangId == sql || editorLangId == javascript) && resourceScheme == untitled && dbDeck.editorLinked"
+        "when": "editorTextFocus && (editorLangId == sql || editorLangId == javascript || editorLangId == redis) && resourceScheme == untitled && dbDeck.editorLinked"
       }
     ]
   },
@@ -381,6 +414,7 @@
   },
   "dependencies": {
     "@dagrejs/dagre": "3.1.3",
+    "ioredis": "5.11.1",
     "mongodb": "6.22.0",
     "mysql2": "^3.24.6",
     "oracledb": "26.0.0",

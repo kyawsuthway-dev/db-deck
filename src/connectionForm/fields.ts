@@ -83,6 +83,8 @@ export interface KindInfo {
   userOptional: boolean;
   /** MongoDB's fields: SRV, Auth database, Options (DbKind.mongoFields). */
   mongo: boolean;
+  /** The Database field is a number: Redis's database index (DbKind.databaseIndex). */
+  databaseIndex: boolean;
 }
 
 export type FieldErrors = Partial<Record<keyof FormValues, string>>;
@@ -226,6 +228,7 @@ export function checkForm(v: FormValues, ctx: FormContext): CheckedForm {
   if (instance && v.sshEnabled && kind.network) errors.instance = 'A named instance can’t be found through an SSH tunnel. Use its port instead.';
   if (withPassword && !user && !kind.userOptional) errors.user = 'Required.';
   if (kind.database === 'required' && !database) errors.database = 'Required.';
+  if (kind.databaseIndex && database && !/^\d{1,5}$/.test(database)) errors.database = 'A database number, like 0 (empty: 0).';
   if (!Object.prototype.hasOwnProperty.call(SSL_MODES, v.ssl) || !kind.sslModes.includes(v.ssl as SslMode)) errors.ssl = 'Choose an encryption setting.';
   const privilege = kind.privileges.includes(v.privilege as OraclePrivilege) ? (v.privilege as OraclePrivilege) : undefined;
   if (v.privilege && !privilege) errors.privilege = 'Choose how to connect.';
