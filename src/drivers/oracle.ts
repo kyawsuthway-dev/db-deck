@@ -1,7 +1,7 @@
 import type * as net from 'net';
 import type oracledbType from 'oracledb';
 import { execAsBlock, splitSql, sqlPlusCommand } from '../query/splitSql';
-import { readingStatement } from '../tools/plan';
+import { parseOraclePlan, readingStatement } from '../tools/plan';
 import type {
   Cell,
   ChangeStatement,
@@ -35,11 +35,15 @@ import type { ForeignKeyDesign, IndexDesign, TableDesign } from '../design/model
 import type { DesignChange } from '../design/diff';
 import { checkClause, columnDefinition, createIndexStatement, createTableStatements, foreignKeyClause, type DdlDialect } from './ddl';
 import {
+  assembleDiagram,
   buildChangeStatements,
   ChangeConflict,
   countFrom,
+  errorMessage,
   FILTER_OPERATORS,
   filterCondition,
+  formatBytes,
+  formatDuration,
   identifierFor,
   importRowsWith,
   insertStatements,
@@ -57,7 +61,11 @@ import {
 } from './common';
 import { dateTimeText, float32Text, intervalDsText, intervalYmText, isOracleDateTime, numberText, sessionOffsetFor, type DateKind } from './oracleValues';
 
-const NOT_YET = 'This isn’t available for Oracle yet.';
+/** V$SESSION.PROGRAM of DB Deck's connections, so the Server panel can mark them (no spaces: Oracle's network character set). */
+const PROGRAM = 'DB-Deck';
+
+/** PLAN_TABLE's statement id for Explain, on its own connection (so no other Explain shares it). */
+const EXPLAIN_ID = 'DBDECK';
 
 /** Oracle's own statements only read on a read-only connection: a PL/SQL block can call a procedure that writes. */
 const READING_STATEMENTS = ['SELECT', 'WITH'];
@@ -725,23 +733,229 @@ export class OracleDriver implements Driver {
     return { statements: out, rebuild: false };
   }
 
-  async explain(): Promise<ExplainResult> {
-    throw new Error(NOT_YET);
+  /**
+   * The estimated plan: EXPLAIN PLAN never runs the statement. It writes its rows into PLAN_TABLE (a temporary table
+   * private to the session), which starts a transaction, so it runs on its own short-lived connection, rolled back
+   * and closed afterwards (decision I): the editor's session and any transaction open in it are never touched.
+   */
+  async explain(sql: string, analyze: boolean): Promise<ExplainResult> {
+    if (analyze) throw new Error('Oracle has no read-only transaction that also stops DDL, so DB Deck offers only Explain (the estimated plan).');
+    const statement = sql.trim().replace(/;\s*$/, '');
+    const prefix = `EXPLAIN PLAN SET STATEMENT_ID = '${EXPLAIN_ID}' FOR\n`;
+    const { oracledb, bindNames } = oracleLib();
+    // EXPLAIN PLAN doesn't use bind values, but Thin wants one per placeholder (`:id` copied from application code).
+    const binds = Object.fromEntries(bindNames(prefix + statement).map((name) => [`"${name}"`, { val: null, type: oracledb.STRING }]));
+    const options = { outFormat: oracledb.OUT_FORMAT_ARRAY, fetchTypeHandler: (m: Metadata) => catalogFetch(oracledb, m) };
+    const conn = await this.createConnection();
+    try {
+      try {
+        await conn.execute(prefix + statement, binds, { autoCommit: false });
+      } catch (err) {
+        // The error's offset is into the EXPLAIN PLAN text; the user's statement starts after the prefix.
+        const e = err as Error & { offset?: number };
+        if (e instanceof Error) e.offset = e.offset && e.offset >= prefix.length ? e.offset - prefix.length : 0;
+        throw oracleError(e, statement);
+      }
+      const columns = ['ID', 'PARENT_ID', 'OPERATION', 'OPTIONS', 'OBJECT_OWNER', 'OBJECT_NAME', 'COST', 'CARDINALITY', 'ACCESS_PREDICATES', 'FILTER_PREDICATES', 'OTHER_XML'];
+      const plan = await conn.execute(`SELECT ${columns.join(', ')} FROM plan_table WHERE statement_id = :1 ORDER BY id`, [EXPLAIN_ID], options);
+      const rows = (plan.rows ?? []).map((row) => row.map((v) => (v === null || v === undefined ? null : String(v))));
+      if (!rows.length) throw new Error('Oracle returned no plan for this statement.');
+      const xml = rows.map((r) => r[columns.indexOf('OTHER_XML')]).find((x) => x?.includes('<display_map>')) ?? undefined;
+      const displayMap = xml && /<display_map>[\s\S]*?<\/display_map>/.exec(xml)?.[0];
+      const text = await conn.execute("SELECT plan_table_output FROM TABLE(DBMS_XPLAN.DISPLAY('PLAN_TABLE', :1, 'TYPICAL'))", [EXPLAIN_ID], options);
+      const notes = [
+        displayMap && /\bskp="1"/.test(displayMap) ? 'Oracle chose an adaptive plan: this is its default plan, which it may change while the statement runs.' : '',
+        'Explain ran on a separate connection, so ALTER SESSION settings from your editor’s session weren’t there.',
+      ];
+      return {
+        plan: parseOraclePlan(columns, rows, displayMap),
+        raw: (text.rows ?? []).map(([line]) => String(line ?? '')).join('\n'),
+        note: notes.filter(Boolean).join(' '),
+      };
+    } finally {
+      await conn.rollback().catch(() => {});
+      await conn.close().catch(() => {});
+    }
   }
+
+  /**
+   * Each value is read on its own: the V$ views and DBA_ views need SELECT_CATALOG_ROLE (or SELECT on the view), so a
+   * value the user may not read shows "n/a" with that, and the others still show.
+   */
   async serverStatus(): Promise<ServerItem[]> {
-    throw new Error(NOT_YET);
+    const item = async (label: string, sql: string, needs: string | undefined, show: (row: unknown[]) => { value: string; detail?: string }): Promise<ServerItem> => {
+      try {
+        const [row = []] = await this.rows(sql);
+        return { label, ...show(row) };
+      } catch (err) {
+        const message = errorMessage(err);
+        return { label, value: 'n/a', detail: needs && /ORA-(00942|01031)\b/.test(message) ? `Needs SELECT_CATALOG_ROLE (or SELECT on ${needs}).` : message };
+      }
+    };
+    const str = (v: unknown) => (v === null || v === undefined ? '' : String(v));
+    return Promise.all([
+      item('Version', 'SELECT version_full, product FROM product_component_version', undefined, ([version, product]) => ({ value: str(version), detail: str(product) })),
+      item('Uptime', "SELECT ROUND((SYSDATE - startup_time) * 86400), instance_name, host_name FROM v$instance", 'V$INSTANCE', ([sec, instance, host]) => ({
+        value: formatDuration(Number(sec)),
+        detail: [str(instance), str(host)].filter(Boolean).join(' on '),
+      })),
+      item('Database size', 'SELECT SUM(bytes) FROM dba_data_files', 'DBA_DATA_FILES', ([bytes]) => ({ value: formatBytes(Number(bytes ?? 0)), detail: this.container })),
+      item('Schema size', 'SELECT NVL(SUM(bytes), 0), USER FROM user_segments', undefined, ([bytes, user]) => ({ value: formatBytes(Number(bytes ?? 0)), detail: str(user) })),
+      item(
+        'Sessions',
+        "SELECT (SELECT COUNT(*) FROM v$session WHERE type = 'USER'), (SELECT value FROM v$parameter WHERE name = 'sessions') FROM dual",
+        'V$SESSION',
+        ([n, max]) => ({ value: `${str(n)} of ${str(max)}` }),
+      ),
+      item(
+        'Memory',
+        "SELECT (SELECT SUM(value) FROM v$sga), (SELECT value FROM v$pgastat WHERE name = 'total PGA allocated') FROM dual",
+        'V$SGA and V$PGASTAT',
+        ([sga, pga]) => ({ value: formatBytes(Number(sga ?? 0) + Number(pga ?? 0)), detail: `SGA ${formatBytes(Number(sga ?? 0))} · PGA ${formatBytes(Number(pga ?? 0))}` }),
+      ),
+      item(
+        'Buffer cache hit ratio',
+        `SELECT 100 * (1 - phy.value / NULLIF(db.value + con.value, 0))
+           FROM v$sysstat phy, v$sysstat db, v$sysstat con
+          WHERE phy.name = 'physical reads cache' AND db.name = 'db block gets from cache' AND con.name = 'consistent gets from cache'`,
+        'V$SYSSTAT',
+        ([ratio]) => ({ value: ratio === null || ratio === undefined ? 'n/a' : `${Number(ratio).toFixed(2)}%`, detail: 'Blocks read from memory, not disk' }),
+      ),
+    ]);
   }
+
+  /**
+   * Initialization parameters (V$PARAMETER; changed ones say so) when the user may read them, otherwise the session's
+   * and the database's NLS settings, which everyone can read.
+   */
   async serverSettings(): Promise<ServerItem[]> {
-    throw new Error(NOT_YET);
+    const str = (v: unknown) => (v === null || v === undefined ? '' : String(v));
+    try {
+      const rows = await this.rows('SELECT name, display_value, description, isdefault FROM v$parameter ORDER BY name');
+      return rows.map(([name, value, description, isDefault]) => ({
+        label: str(name),
+        value: str(value),
+        detail: [str(description), isDefault === 'FALSE' ? '(changed)' : ''].filter(Boolean).join(' ') || undefined,
+      }));
+    } catch (err) {
+      if (!/ORA-(00942|01031)\b/.test(errorMessage(err))) throw err;
+    }
+    const session = await this.rows('SELECT parameter, value FROM nls_session_parameters ORDER BY parameter');
+    const database = await this.rows('SELECT parameter, value FROM nls_database_parameters ORDER BY parameter');
+    const note = 'Initialization parameters need SELECT_CATALOG_ROLE (or SELECT on V$PARAMETER).';
+    return [
+      ...session.map(([name, value]) => ({ label: `${str(name)} (session)`, value: str(value), detail: note })),
+      ...database.map(([name, value]) => ({ label: `${str(name)} (database)`, value: str(value), detail: note })),
+    ];
   }
+
+  /**
+   * User sessions (background processes left out) with their current statement. Oracle needs both SID and SERIAL# to
+   * name a session, so the id is `sid,serial#`. Without the privilege the tab says what's needed (decision J).
+   */
   async listProcesses(): Promise<ServerProcess[]> {
-    throw new Error(NOT_YET);
+    let rows: unknown[][];
+    try {
+      rows = await this.rows(
+        `SELECT s.sid || ',' || s.serial#, s.username, s.schemaname, s.machine, s.program, s.status, s.event, s.last_call_et, q.sql_text
+           FROM v$session s
+           LEFT JOIN v$sql q ON q.sql_id = s.sql_id AND q.child_number = s.sql_child_number
+          WHERE s.type = 'USER'
+          ORDER BY s.sid`,
+      );
+    } catch (err) {
+      if (/ORA-(00942|01031)\b/.test(errorMessage(err))) throw new Error('Listing sessions needs SELECT_CATALOG_ROLE (or SELECT on V$SESSION and V$SQL).');
+      throw err;
+    }
+    const str = (v: unknown) => (v === null || v === undefined ? '' : String(v));
+    return rows.map(([id, user, schema, machine, program, status, event, seconds, text]) => ({
+      id: str(id),
+      user: str(user),
+      database: str(schema),
+      client: [str(machine), str(program)].filter(Boolean).join(' · '),
+      // An idle session waits on "SQL*Net message from client"; that wait says nothing more than INACTIVE.
+      state: [str(status), status === 'ACTIVE' ? str(event) : ''].filter(Boolean).join(' · '),
+      seconds: seconds === null || seconds === undefined ? undefined : Number(seconds),
+      query: str(text),
+      // DB Deck's connections name themselves (program in createConnection).
+      own: str(program) === PROGRAM,
+    }));
   }
-  async endProcess(): Promise<void> {
-    throw new Error(NOT_YET);
+
+  /**
+   * Cancel Query: `ALTER SYSTEM CANCEL SQL` (Oracle 18c and later); End Session: `ALTER SYSTEM KILL SESSION …
+   * IMMEDIATE`. Both need the ALTER SYSTEM privilege. Only after the panel's confirmation.
+   */
+  async endProcess(id: string, how: 'cancel' | 'terminate'): Promise<void> {
+    if (!/^\d+,\d+$/.test(id)) throw new Error('Not a session id.');
+    // ALTER SYSTEM takes no binds; the id is checked to be `digits,digits` above.
+    const sql = how === 'cancel' ? `ALTER SYSTEM CANCEL SQL '${id}'` : `ALTER SYSTEM KILL SESSION '${id}' IMMEDIATE`;
+    try {
+      await this.run((conn) => conn.execute(sql));
+    } catch (err) {
+      const message = errorMessage(err);
+      if (/ORA-01031\b/.test(message)) throw new Error('This needs the ALTER SYSTEM privilege.');
+      if (how === 'cancel' && /ORA-(02000|00922)\b/.test(message)) throw new Error('Cancel Query needs Oracle Database 18c or later; End Session instead.');
+      throw oracleError(err);
+    }
   }
-  async schemaDiagram(): Promise<SchemaDiagram> {
-    throw new Error(NOT_YET);
+
+  /**
+   * A schema's tables, keys and foreign keys for the ER diagram, in three catalog queries. Left out as in the tree:
+   * materialized views' container tables, the recycle bin, and tables Oracle makes for nested tables and IOT overflow.
+   */
+  async schemaDiagram(schema?: string): Promise<SchemaDiagram> {
+    const owner = await this.ownerOf(schema);
+    const tables = `SELECT t.table_name FROM all_tables t
+                     WHERE t.owner = :1 AND t.dropped = 'NO' AND t.nested = 'NO' AND t.secondary = 'N' AND (t.iot_type IS NULL OR t.iot_type = 'IOT')
+                       AND NOT EXISTS (SELECT 1 FROM all_mviews m WHERE m.owner = t.owner AND m.mview_name = t.table_name)`;
+    const cols = await this.rows(
+      `SELECT c.table_name, c.column_name, c.data_type, c.data_length, c.char_length, c.char_used, c.data_precision, c.data_scale, c.nullable
+         FROM all_tab_cols c
+        WHERE c.owner = :1 AND c.hidden_column = 'NO' AND c.table_name IN (${tables})
+        ORDER BY c.table_name, c.column_id`,
+      [owner, owner],
+    );
+    const keys = await this.rows(
+      `SELECT k.table_name, k.constraint_name, CASE k.constraint_type WHEN 'P' THEN 1 ELSE 0 END, kc.column_name, kc.position
+         FROM all_constraints k JOIN all_cons_columns kc ON kc.owner = k.owner AND kc.constraint_name = k.constraint_name
+        WHERE k.owner = :1 AND k.constraint_type IN ('P', 'U')
+       UNION ALL
+       SELECT i.table_name, i.index_name, 0, ic.column_name, ic.column_position
+         FROM all_indexes i JOIN all_ind_columns ic ON ic.index_owner = i.owner AND ic.index_name = i.index_name
+        WHERE i.owner = :1 AND i.table_owner = :1 AND i.uniqueness = 'UNIQUE' AND i.index_type = 'NORMAL'
+          AND NOT EXISTS (SELECT 1 FROM all_constraints k WHERE k.index_owner = i.owner AND k.index_name = i.index_name AND k.constraint_type IN ('P', 'U'))
+        ORDER BY 1, 2, 5`,
+      [owner, owner, owner],
+    );
+    const fks = await this.rows(
+      `SELECT k.table_name, k.constraint_name, kc.column_name, r.owner, r.table_name, rc.column_name
+         FROM all_constraints k
+         JOIN all_cons_columns kc ON kc.owner = k.owner AND kc.constraint_name = k.constraint_name
+         JOIN all_constraints r ON r.owner = k.r_owner AND r.constraint_name = k.r_constraint_name
+         JOIN all_cons_columns rc ON rc.owner = r.owner AND rc.constraint_name = r.constraint_name AND rc.position = kc.position
+        WHERE k.owner = :1 AND k.constraint_type = 'R'
+        ORDER BY k.table_name, k.constraint_name, kc.position`,
+      [owner],
+    );
+    return assembleDiagram(
+      cols.map(([table, name, type, length, charLength, charUsed, precision, scale, nullable]) => ({
+        table: String(table),
+        name: String(name),
+        type: typeText(String(type), num(length), num(charLength), charUsed === 'C', numOrNull(precision), numOrNull(scale)),
+        nullable: nullable === 'Y',
+      })),
+      keys.map(([table, key, primary, column]) => ({ table: String(table), key: String(key), primary: num(primary) === 1, column: String(column) })),
+      fks.map(([table, name, column, refOwner, refTable, refColumn]) => ({
+        table: String(table),
+        name: String(name),
+        column: String(column),
+        // Only a foreign key into another schema names it (drivers.md).
+        ...(String(refOwner) === owner ? {} : { refSchema: String(refOwner) }),
+        refTable: String(refTable),
+        refColumn: String(refColumn),
+      })),
+    );
   }
 
   /** Objects in the connected user's schema have no `schema` (the DbObject convention). */
@@ -1058,6 +1272,8 @@ END;`;
         connectString: connectDescriptor(target.host, target.port, c),
         ...(c.privilege ? { privilege: oracledb[c.privilege] } : {}),
         connectTimeout: 10,
+        // V$SESSION.PROGRAM, so the Server panel can mark DB Deck's own sessions (as SQL Server's appName).
+        program: PROGRAM,
         // Through a tunnel the client sees 127.0.0.1, so the certificate can't name it: the certificate itself is
         // still verified, only the host name match is off (the SSH host was checked by its key).
         ...(this.opener ? { sslServerDNMatch: false } : {}),
@@ -1110,8 +1326,8 @@ END;`;
  * LIBRARY_BUNDLES), so VS Code never reads it unless an Oracle connection opens; a plain require inside a function
  * keeps it lazy.
  */
-function oracleLib(): { oracledb: OracleDb } {
-  return require('./oracleLib') as { oracledb: OracleDb };
+function oracleLib(): { oracledb: OracleDb; bindNames: (sql: string) => string[] } {
+  return require('./oracleLib') as { oracledb: OracleDb; bindNames: (sql: string) => string[] };
 }
 
 /**

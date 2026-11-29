@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- **Oracle** (Oracle Database 12.1 or newer): browsing, the schema tree, the SQL editor, table views, editing, export, table design, dump, Run SQL File, Import CSV, Compare Structure, Generate Mock Data, ER diagram, Explain (estimated plan) and the Server panel. Nothing to install: no Oracle Client is needed.
+  - Connect by service name or SID, with **Connect as** SYSDBA and the other administrative privileges, over TCP or TCPS, also through an SSH tunnel. Paste an Easy Connect string (`host:1521/FREEPDB1`), an `oracle://` URL or a connect descriptor to fill in the form.
+  - The tree shows the pluggable database, its **Schemas** (Oracle's own users last, as system schemas) and a new **Packages** folder.
+  - PL/SQL blocks, procedures, packages and triggers run whole, also with a `/` line after them; `DBMS_OUTPUT` lines and compilation errors show with the results. SQL*Plus commands are skipped with a note, and `EXEC` runs as a block.
+  - Values are shown exactly: `NUMBER` keeps every digit, timestamps keep their full precision and offset, intervals are shown as Oracle writes them.
+  - Explain shows Oracle's estimated plan (its default plan for adaptive plans) and the `DBMS_XPLAN` text; the Server panel lists sessions with **Cancel Query** (Oracle 18c or newer) and **End Session**.
+  - Laravel `oracle` (laravel-oci8) in `.env` and `gvenzl/oracle-free` / `-xe` images in Docker Compose are found automatically.
+
 ### Fixed
 
 - **Generate SQL → SELECT** on SQL Server writes `SELECT TOP (100)` instead of `LIMIT 100`, which SQL Server doesn't have.

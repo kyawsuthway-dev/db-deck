@@ -173,6 +173,50 @@ export function parseSqlServerPlan(columns: string[], rows: (string | null)[][])
   });
 }
 
+/**
+ * Oracle `PLAN_TABLE` rows (`ID`, `PARENT_ID`, `OPERATION`, `OPTIONS`, `OBJECT_OWNER`, `OBJECT_NAME`, `COST`,
+ * `CARDINALITY`, `ACCESS_PREDICATES`, `FILTER_PREDICATES`), in id order. An adaptive plan has rows for both of its
+ * alternatives: `displayMap` (`OTHER_XML`'s `<display_map>`) marks the ones its default plan skips (`skp="1"`), and
+ * those are left out as DBMS_XPLAN does, each kept step hanging under its nearest kept parent.
+ */
+export function parseOraclePlan(columns: string[], rows: (string | null)[][], displayMap?: string): PlanNode {
+  const at = (row: (string | null)[], name: string) => row[columns.indexOf(name)] ?? null;
+  const skipped = new Set<string>();
+  for (const m of (displayMap ?? '').matchAll(/<row\b[^>]*>/g)) {
+    const op = /\bop="(\d+)"/.exec(m[0]);
+    if (op && /\bskp="1"/.test(m[0])) skipped.add(op[1]);
+  }
+  const parentOf = new Map(rows.map((row) => [String(at(row, 'ID')), at(row, 'PARENT_ID')]));
+  const root: PlanNode = { label: 'Query', details: [], children: [] };
+  const byId = new Map<string, PlanNode>();
+  for (const row of rows) {
+    const id = String(at(row, 'ID'));
+    if (skipped.has(id)) continue;
+    const details: string[] = [];
+    const object = [at(row, 'OBJECT_OWNER'), at(row, 'OBJECT_NAME')].filter(Boolean).join('.');
+    if (object) details.push(`Object: ${object}`);
+    const access = at(row, 'ACCESS_PREDICATES');
+    if (access) details.push(`Access: ${access}`);
+    const filter = at(row, 'FILTER_PREDICATES');
+    if (filter) details.push(`Filter: ${filter}`);
+    const node: PlanNode = {
+      label: [at(row, 'OPERATION'), at(row, 'OPTIONS')].filter(Boolean).join(' ') || 'Step',
+      details,
+      cost: num(at(row, 'COST')),
+      rows: num(at(row, 'CARDINALITY')),
+      children: [],
+    };
+    byId.set(id, node);
+    let parent = at(row, 'PARENT_ID');
+    while (parent !== null && skipped.has(parent)) parent = parentOf.get(parent) ?? null;
+    ((parent !== null && byId.get(parent)) || root).children.push(node);
+  }
+  const top = root.children.length === 1 ? root.children[0] : root;
+  return hint(top, (n) =>
+    /^TABLE ACCESS (STORAGE )?FULL\b/.test(n.label) && (n.rows ?? 0) > LARGE ? 'Reads the whole table; an index on the filtered or joined columns may help.' : undefined,
+  );
+}
+
 /** Adds `make`'s hint to each step, and (Explain Analyze) a hint where estimates were far from actual rows. */
 function hint(root: PlanNode, make: (n: PlanNode) => string | undefined): PlanNode {
   const visit = (n: PlanNode) => {
