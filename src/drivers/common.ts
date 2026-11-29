@@ -1,6 +1,6 @@
 import { splitSql } from '../query/splitSql';
 import type { RowLimit } from './index';
-import type { Cell, ChangeStatement, ColumnInfo, ColumnValue, DbType, DiagramForeignKey, DiagramTable, DumpCell, FilterOperator, ImportOptions, ImportResult, ImportRow, RowChange, SchemaDiagram, SchemaEntry, ScriptOptions, ScriptResult, StatementResult, TablePage } from '../types';
+import type { Cell, ChangeStatement, ColumnInfo, ColumnValue, DbType, DiagramForeignKey, DiagramTable, DumpCell, FilterOperator, ImportOptions, ImportResult, ImportRow, RowChange, RunOptions, SchemaDiagram, SchemaEntry, ScriptOptions, ScriptResult, StatementResult, TablePage } from '../types';
 
 /** Rows kept per statement; the grid shows a "truncated" note beyond this. */
 export const MAX_ROWS = 10_000;
@@ -31,12 +31,36 @@ export interface RawResult {
  * results (a SQL Server batch with two SELECTs): each is shown, with the statement's time on the first. A
  * `PartialResults` error keeps the results that came before it.
  */
+/** How a driver lets `runEach` stop the statement in flight (built from the caller's `RunOptions`). */
+export interface RunControl extends RunOptions {
+  /** Asks the database to stop the statement running now (resolves once asked, not once stopped). */
+  cancel: () => Promise<void>;
+  /** Whether an error is the database reporting that it cancelled the statement. */
+  isCancelError: (err: unknown) => boolean;
+}
+
+export const CANCELLED = 'Cancelled.';
+const TIMEOUT_SETTING = 'dbDeck.query.timeoutSeconds';
+
+/**
+ * Runs statements in order, stopping at the first error. With `run`, a Cancel (`signal`) or the per-statement timeout
+ * asks the database to stop the statement in flight, and nothing after it runs. A statement shows "Cancelled." only
+ * when the database said it cancelled it (its rows so far are dropped); one that finished anyway keeps its result,
+ * with a note, so a write is never reported as cancelled when it was committed.
+ */
 export async function runEach(
   statements: string[],
   exec: (sql: string) => Promise<RawResult | RawResult[]>,
+  run?: RunControl,
 ): Promise<StatementResult[]> {
   const results: StatementResult[] = [];
-  for (const sql of statements) {
+  for (const [index, sql] of statements.entries()) {
+    // Between statements, let a Cancel click (and SQLite, which can't stop mid-statement) be noticed.
+    if (run && index > 0) await new Promise((resolve) => setImmediate(resolve));
+    if (run?.signal?.aborted) {
+      results.push({ sql, columns: [], rows: [], durationMs: 0, error: CANCELLED });
+      break;
+    }
     const started = performance.now();
     const elapsed = () => Math.round(performance.now() - started);
     const show = (raw: RawResult, first: boolean) =>
@@ -49,15 +73,46 @@ export async function runEach(
         truncated: raw.rows.length > MAX_ROWS,
         durationMs: first ? elapsed() : 0,
       });
+    // Set once a Cancel or the timeout asked the database to stop this statement.
+    let requested: 'cancel' | 'timeout' | undefined;
+    const request = (why: 'cancel' | 'timeout') => {
+      if (requested || !run) return;
+      requested = why;
+      run.cancel().catch((err: unknown) => run.onCancelFailed?.(err));
+    };
+    const onAbort = () => request('cancel');
+    run?.signal?.addEventListener('abort', onAbort, { once: true });
+    const timeoutMs = run?.timeoutMs ?? 0;
+    const timer = timeoutMs > 0 ? setTimeout(() => request('timeout'), timeoutMs) : undefined;
+    const stopped = () => (requested === 'timeout' ? `Cancelled after ${timeoutMs / 1000} s (${TIMEOUT_SETTING}).` : CANCELLED);
     try {
       const raw = await exec(sql);
+      // SQLite runs a statement without yielding, so its timer can only be checked afterwards.
+      if (!requested && timeoutMs > 0 && elapsed() > timeoutMs) requested = 'timeout';
       (Array.isArray(raw) ? raw : [raw]).forEach((r, i) => show(r, i === 0));
+      if (requested) {
+        const last = results[results.length - 1];
+        const note =
+          requested === 'timeout'
+            ? `The statement ran longer than ${timeoutMs / 1000} s (${TIMEOUT_SETTING}) but finished before it could be cancelled; nothing after it was run.`
+            : 'Cancel was requested, but the statement had already finished; nothing after it was run.';
+        last.messages = [...(last.messages ?? []), note];
+        break;
+      }
     } catch (err) {
+      const cause = err instanceof PartialResults ? err.cause : err;
+      if (requested && run?.isCancelError(cause)) {
+        // Rows that arrived before the cancel are dropped: a partial result could be mistaken for the whole one.
+        results.push({ sql, columns: [], rows: [], durationMs: elapsed(), error: stopped() });
+        break;
+      }
       const before = err instanceof PartialResults ? err.results : [];
       before.forEach((r, i) => show(r, i === 0));
-      const cause = err instanceof PartialResults ? err.cause : err;
       results.push({ sql, columns: [], rows: [], durationMs: before.length ? 0 : elapsed(), error: errorMessage(cause) });
       break;
+    } finally {
+      clearTimeout(timer);
+      run?.signal?.removeEventListener('abort', onAbort);
     }
   }
   return results;

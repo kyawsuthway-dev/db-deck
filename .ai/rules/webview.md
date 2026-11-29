@@ -63,6 +63,7 @@ Query results are untrusted: a cell can contain `<script>` or anything else.
 - A save is two steps: `save` (the extension validates and sends `confirmSave` with a one-time token) and `applySave` with that token. The extension runs only the change set it prepared under the token, once, and only if the same page is still shown.
 - Export and copy formatting happens in the extension (`src/export/formats.ts`). The webview sends which result, which rows (original indexes, in display order) and which columns (original indexes, in display order, leaving hidden ones out); the grid maps screen positions through `columns.ts`.
 - `QueryController` acts only on the requests it owns and ignores the rest, so adding a request type can't reload the table page by accident.
+- `cancel` cancels only the run on screen (the panel's current token); a run whose results were replaced is reached through DB Deck: Cancel Running Query.
 
 ## Look and feel
 

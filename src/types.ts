@@ -134,6 +134,19 @@ export interface ColumnInfo {
 /** Every value is turned into display text (or null) before it reaches the webview. */
 export type Cell = string | null;
 
+/**
+ * How a user run (editor run or table page) can be stopped. Cancelling and the timeout are handled once, in
+ * `runEach` (drivers/common.ts); a driver only says how to ask its database to stop the statement in flight.
+ */
+export interface RunOptions {
+  /** Aborted when the user clicks Cancel. */
+  signal?: AbortSignal;
+  /** Per statement; 0 or undefined: no timeout (`dbDeck.query.timeoutSeconds`). */
+  timeoutMs?: number;
+  /** Asking the database to cancel failed; the statement keeps running. */
+  onCancelFailed?: (err: unknown) => void;
+}
+
 export interface StatementResult {
   sql: string;
   columns: string[];
@@ -376,14 +389,14 @@ export interface Driver {
   /** The name of the schema/database that objects without `schema` belong to (PostgreSQL `public`). */
   defaultSchemaLabel(): string | undefined;
   /** Runs one or more `;`-separated statements in order, stopping at the first error. */
-  query(sql: string): Promise<StatementResult[]>;
+  query(sql: string, options?: RunOptions): Promise<StatementResult[]>;
   /** SQL text that selects one page of a table, for opening in an editor. Read-only. */
   previewSql(table: TableInfo, page: TablePage): string;
   /**
    * Runs one page of a table view as a single statement. `where` is a SQL condition the user typed
    * (the filter box); it's checked to be one statement and can't comment out the page limits.
    */
-  selectPage(table: TableInfo, page: TablePage, where?: string): Promise<StatementResult>;
+  selectPage(table: TableInfo, page: TablePage, where?: string, options?: RunOptions): Promise<StatementResult>;
   /** `SELECT COUNT(*)` with the same filter rules as selectPage (Count button). Read-only; the count as text. */
   countRows(table: TableInfo, where?: string): Promise<string>;
   /** A column name as it should be typed in a condition: bare when that's safe, quoted otherwise. */

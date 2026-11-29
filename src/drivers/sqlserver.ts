@@ -20,6 +20,7 @@ import type {
   IndexInfo,
   ObjectKind,
   RowChange,
+  RunOptions,
   SchemaDiagram,
   SchemaEntry,
   ScriptOptions,
@@ -58,6 +59,7 @@ import {
   runEach,
   treeSchemas,
   type RawResult,
+  type RunControl,
   type WriteDialect,
 } from './common';
 
@@ -80,6 +82,8 @@ export class SqlServerDriver implements Driver {
   /** From the server after connecting: the database it's in and the login's default schema. */
   private database?: string;
   private defaultSchema = 'dbo';
+  /** DB Deck's user request in flight (editor run, table page), the only one Cancel may reach. */
+  private active?: UserRequest;
 
   constructor(
     private readonly config: ConnectionConfig,
@@ -245,7 +249,7 @@ export class SqlServerDriver implements Driver {
    * for that batch), and shows every result set. `GO n` runs its batch n times. On a read-only connection,
    * every statement is checked first and nothing runs if one may write (SQL Server has no read-only session).
    */
-  async query(sql: string): Promise<StatementResult[]> {
+  async query(sql: string, options?: RunOptions): Promise<StatementResult[]> {
     const batches = splitBatches(sql);
     if (this.config.readOnly) {
       for (const statement of batches.flatMap((b) => splitSql(b.sql, 'sqlserver'))) {
@@ -254,17 +258,51 @@ export class SqlServerDriver implements Driver {
       }
     }
     const texts = batches.flatMap((b) => Array<string>(b.repeat).fill(b.sql));
-    return runEach(texts, (text) => this.run((conn) => request(conn, text)));
+    return runEach(texts, (text) => this.userRequest((conn) => request(conn, text)), options && this.control(options));
   }
 
   previewSql(table: TableInfo, page: TablePage): string {
     return pageQuery(qualifiedName(table), page);
   }
 
-  async selectPage(table: TableInfo, page: TablePage, where?: string): Promise<StatementResult> {
+  async selectPage(table: TableInfo, page: TablePage, where?: string, options?: RunOptions): Promise<StatementResult> {
     const sql = pageQuery(qualifiedName(table), page, filterCondition(where, 'sqlserver'));
-    const [result] = await runEach([sql], (statement) => this.run((conn) => single(request(conn, statement))));
+    const [result] = await runEach([sql], (statement) => this.userRequest((conn) => single(request(conn, statement))), options && this.control(options));
     return result;
+  }
+
+  /**
+   * A user request through the queue, marked as the one Cancel may stop. Cancelled while still queued, it doesn't
+   * start; running, tedious `cancel()` sends SQL Server's attention signal for it, on the same connection.
+   */
+  private userRequest<T>(work: (conn: Connection) => Promise<T>): Promise<T> {
+    const state: UserRequest = { cancelled: false };
+    this.active = state;
+    return this.run(async (conn) => {
+      if (state.cancelled) throw Object.assign(new Error('Canceled.'), { code: 'ECANCEL' });
+      state.conn = conn;
+      try {
+        return await work(conn);
+      } finally {
+        // A Cancel after this point must not reach whatever runs next on the connection.
+        state.conn = undefined;
+      }
+    }).finally(() => {
+      if (this.active === state) this.active = undefined;
+    });
+  }
+
+  private control(options: RunOptions): RunControl {
+    return {
+      ...options,
+      cancel: async () => {
+        const state = this.active;
+        if (!state) return;
+        state.cancelled = true;
+        state.conn?.cancel();
+      },
+      isCancelError: (err) => (err as { code?: unknown } | undefined)?.code === 'ECANCEL',
+    };
   }
 
   async countRows(table: TableInfo, where?: string): Promise<string> {
@@ -1115,6 +1153,12 @@ function indexDdl(table: string, ix: IndexParts): string {
  * row counts of statements without a result set, and PRINT / info messages. `batch` sends the text as is
  * (execSqlBatch: temp tables and variables behave as typed); with parameters it goes through sp_executesql.
  */
+/** A user request's state for Cancel: whether it was cancelled, and its connection while it runs. */
+interface UserRequest {
+  cancelled: boolean;
+  conn?: Connection;
+}
+
 function request(conn: Connection, sql: string, params: Cell[] = [], userSql = true): Promise<RawResult[]> {
   const { tedious, DONE_COMMAND } = sqlServerLib();
   return new Promise<RawResult[]>((resolve, reject) => {

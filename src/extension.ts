@@ -225,6 +225,7 @@ export function activate(context: vscode.ExtensionContext) {
 
     command('runQuery', () => queries.runActiveEditor()),
     command('runAll', () => queries.runAll()),
+    command('cancelRunningQuery', () => queries.cancelRunningQuery()),
     // ▶ Run CodeLens: the document and the statement's offset (see SqlEditor).
     command('runStatement', (uri?: unknown, offset?: unknown) => queries.runStatementAt(uri, offset)),
     // Quick tools.

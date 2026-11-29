@@ -1,9 +1,9 @@
 import * as vscode from 'vscode';
 import type { ConnectionManager } from '../connectionManager';
-import { errorMessage } from '../drivers/common';
+import { CANCELLED, errorMessage } from '../drivers/common';
 import { typeLabel } from '../drivers';
 import { isBinaryType } from '../export/formats';
-import type { ColumnInfo, Driver, FilterHints, SortKey, StatementResult, TableInfo } from '../types';
+import type { ColumnInfo, Driver, FilterHints, RunOptions, SortKey, StatementResult, TableInfo } from '../types';
 import type { ResultsPanel, ResultsRequest, TableViewState } from '../views/ResultsPanel';
 import { splitSql, splitSqlRanges, statementAt, stripLeadingComments } from './splitSql';
 
@@ -71,6 +71,19 @@ const SCHEMA_CHANGE = /^(CREATE|ALTER|DROP|RENAME)\b/i;
 /** Longest filter condition accepted from the webview. */
 const MAX_WHERE_LENGTH = 10_000;
 
+/** An editor run or table page that is running or waiting for its turn on its connection. */
+interface ActiveRun {
+  /** The Results panel's token for it, so the panel's Cancel reaches this run only. */
+  token: number;
+  connectionId: string;
+  label: string;
+  sql: string;
+  startedAt: number;
+  /** Set while it waits for an earlier run on the same connection. */
+  waiting: boolean;
+  controller: AbortController;
+}
+
 /**
  * Links SQL editors to connections and runs their contents.
  * Untitled editors are remembered for the session; saved .sql files per workspace.
@@ -86,6 +99,10 @@ export class QueryController implements vscode.Disposable {
   private readonly connectionChanged = new vscode.EventEmitter<vscode.TextDocument>();
   private readonly schemaChanged = new vscode.EventEmitter<string>();
   private readonly ran = new vscode.EventEmitter<QueryRun>();
+  /** Runs in start order. One per connection runs at a time; the others wait (`inTurn`). */
+  private readonly runs: ActiveRun[] = [];
+  /** Per connection: settles when its last started run is done, so the next one can start. */
+  private readonly lanes = new Map<string, Promise<void>>();
   /** Other ways a document is linked to a connection (saved queries: their folder). */
   private readonly linkResolvers = new Set<(uri: vscode.Uri) => string | undefined>();
 
@@ -362,6 +379,11 @@ export class QueryController implements vscode.Disposable {
       if (Number.isSafeInteger(request.count) && request.count >= 0) this.pendingCount = request.count;
       return;
     }
+    if (request.type === 'cancel') {
+      // Only the run the panel shows: an older one (whose results were replaced) is reached through the command.
+      this.runs.find((r) => r.token === this.panel.currentToken())?.controller.abort();
+      return;
+    }
     const view = this.tableView;
     // Only the table view's own requests are handled here; export and copy go to ResultsExporter, save to
     // TableEditor. Anything else is ignored, so a new request type can't reload the page by accident.
@@ -410,13 +432,17 @@ export class QueryController implements vscode.Disposable {
       return;
     }
     const page = { limit: PAGE_SIZE + 1, offset: view.offset, orderBy: view.sort ? [view.sort] : view.keyOrder };
+    const sql = driver.previewSql(view.table, page);
     // A first load shows "Running…"; paging keeps the grid on screen while the webview shows it's busy.
-    const token = firstLoad
-      ? this.panel.showLoading(view.label, driver.previewSql(view.table, page), vscode.ViewColumn.Active)
-      : this.panel.startRun();
+    const token = firstLoad ? this.panel.showLoading(view.label, sql, vscode.ViewColumn.Active) : this.panel.startRun();
     let result: StatementResult;
     try {
-      result = await driver.selectPage(view.table, page, view.where);
+      result =
+        (await this.inTurn(
+          { token, connectionId: view.connectionId, label: view.label, sql },
+          (options) => driver.selectPage(view.table, page, view.where, options),
+          firstLoad ? (waiting) => this.panel.updateLoading(token, view.label, sql, waiting) : undefined,
+        )) ?? cancelledBeforeStart(sql);
     } catch (err) {
       result = { sql: '', columns: [], rows: [], durationMs: 0, error: errorMessage(err) };
     }
@@ -432,7 +458,13 @@ export class QueryController implements vscode.Disposable {
     const startedAt = new Date();
     let results: StatementResult[];
     try {
-      results = await (await this.manager.getDriver(connectionId)).query(sql);
+      const driver = await this.manager.getDriver(connectionId);
+      results =
+        (await this.inTurn(
+          { token, connectionId, label: title, sql },
+          (options) => driver.query(sql, options),
+          (waiting) => this.panel.updateLoading(token, title, sql, waiting),
+        )) ?? [cancelledBeforeStart(sql)];
     } catch (err) {
       results = [{ sql, columns: [], rows: [], durationMs: 0, error: errorMessage(err) }];
     }
@@ -440,6 +472,68 @@ export class QueryController implements vscode.Disposable {
     this.ran.fire({ connectionId, sql, results, startedAt });
     const type = this.manager.get(connectionId)?.type;
     if (type && splitSql(sql, type).some((st) => SCHEMA_CHANGE.test(stripLeadingComments(st)))) this.schemaChanged.fire(connectionId);
+  }
+
+  /**
+   * Runs `work` when it's this run's turn on its connection: DB Deck runs one editor run or table page at a time per
+   * connection, so a Cancel reaches only the statement it was meant for. Undefined when cancelled while waiting.
+   */
+  private async inTurn<T>(
+    info: Pick<ActiveRun, 'token' | 'connectionId' | 'label' | 'sql'>,
+    work: (options: RunOptions) => Promise<T>,
+    showWaiting?: (waiting: boolean) => void,
+  ): Promise<T | undefined> {
+    const run: ActiveRun = { ...info, startedAt: Date.now(), waiting: false, controller: new AbortController() };
+    const before = this.lanes.get(run.connectionId) ?? Promise.resolve();
+    let release = () => {};
+    const mine = new Promise<void>((resolve) => (release = resolve));
+    const lane = before.then(() => mine);
+    this.lanes.set(run.connectionId, lane);
+    const earlier = this.runs.some((r) => r.connectionId === run.connectionId);
+    this.runs.push(run);
+    try {
+      if (earlier) {
+        run.waiting = true;
+        showWaiting?.(true);
+        const signal = run.controller.signal;
+        await Promise.race([before, new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))]);
+        if (signal.aborted) return undefined;
+        run.waiting = false;
+        showWaiting?.(false);
+      }
+      return await work({
+        signal: run.controller.signal,
+        timeoutMs: timeoutMs(),
+        onCancelFailed: (err) => void vscode.window.showWarningMessage(`DB Deck couldn’t cancel the query: ${errorMessage(err)}`),
+      });
+    } finally {
+      release();
+      this.runs.splice(this.runs.indexOf(run), 1);
+      if (this.lanes.get(run.connectionId) === lane) this.lanes.delete(run.connectionId);
+    }
+  }
+
+  /** DB Deck: Cancel Running Query. With several runs going (one waiting, or one whose results were replaced), asks which. */
+  async cancelRunningQuery(): Promise<void> {
+    const runs = [...this.runs];
+    if (!runs.length) {
+      void vscode.window.showInformationMessage('No DB Deck query is running.');
+      return;
+    }
+    let run: ActiveRun | undefined = runs[0];
+    if (runs.length > 1) {
+      const picked = await vscode.window.showQuickPick(
+        runs.map((r) => ({
+          label: firstLine(r.sql) || r.label,
+          description: [this.manager.get(r.connectionId)?.name, r.waiting ? 'waiting' : `running ${Math.round((Date.now() - r.startedAt) / 1000)} s`].filter(Boolean).join(' · '),
+          run: r,
+        })),
+        { title: 'Cancel Running Query', placeHolder: 'Which query should be cancelled?', ignoreFocusOut: true },
+      );
+      run = picked?.run;
+    }
+    // It may have finished while the list was open.
+    if (run && this.runs.includes(run)) run.controller.abort();
   }
 
   /** The connection an editor is linked to, if any. */
@@ -545,4 +639,20 @@ function editability(view: TableView, readOnly: boolean): TableViewState['edit']
     key: view.keyOrder.map((k) => k.column),
     readOnly: view.fixed,
   };
+}
+
+/** `dbDeck.query.timeoutSeconds` in milliseconds; 0 (off) for anything but a positive number. */
+function timeoutMs(): number {
+  const seconds = vscode.workspace.getConfiguration('dbDeck').get<unknown>('query.timeoutSeconds', 0);
+  return typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 1000) : 0;
+}
+
+/** A run cancelled while it waited for its turn: nothing was sent to the database. */
+function cancelledBeforeStart(sql: string): StatementResult {
+  return { sql, columns: [], rows: [], durationMs: 0, error: CANCELLED };
+}
+
+function firstLine(sql: string): string {
+  const line = sql.trim().split('\n')[0].trim();
+  return line.length > 80 ? `${line.slice(0, 80)}…` : line;
 }

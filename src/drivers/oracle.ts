@@ -20,6 +20,7 @@ import type {
   IndexInfo,
   ObjectKind,
   RowChange,
+  RunOptions,
   SchemaDiagram,
   SchemaEntry,
   ScriptOptions,
@@ -57,6 +58,7 @@ import {
   toDumpCell,
   treeSchemas,
   type RawResult,
+  type RunControl,
   type WriteDialect,
 } from './common';
 import { dateTimeText, float32Text, intervalDsText, intervalYmText, isOracleDateTime, numberText, sessionOffsetFor, type DateKind } from './oracleValues';
@@ -102,6 +104,8 @@ export class OracleDriver implements Driver {
   private maintained = new Set<string>();
   /** Through an SSH tunnel: a 127.0.0.1 listener whose sockets go to the database through the tunnel. */
   private forward?: Promise<{ server: net.Server; port: number }>;
+  /** DB Deck's user call in flight (editor run, table page), the only one Cancel may reach. */
+  private active?: UserCall;
 
   constructor(
     private readonly config: ConnectionConfig,
@@ -288,7 +292,7 @@ export class OracleDriver implements Driver {
    * results, and DBMS_OUTPUT lines as messages. On a read-only connection, every statement is checked first and nothing
    * runs if one may write (Oracle's read-only transaction still allows DDL).
    */
-  async query(sql: string): Promise<StatementResult[]> {
+  async query(sql: string, options?: RunOptions): Promise<StatementResult[]> {
     const statements = splitSql(sql, 'oracle');
     if (this.config.readOnly) {
       // SQL*Plus commands aren't sent (below); EXEC is a PL/SQL block and is checked like one.
@@ -304,18 +308,58 @@ export class OracleDriver implements Driver {
         const output = command === 'SET' && /\bSERVEROUT/i.test(statement) ? ' DB Deck shows DBMS_OUTPUT lines anyway.' : '';
         return Promise.resolve<RawResult>({ columns: [], rows: [], messages: [`Skipped: ${command} is a SQL*Plus command, which Oracle doesn’t run.${output}`] });
       }
-      return this.run((conn) => this.execute(conn, block ?? statement));
-    });
+      return this.userCall((conn) => this.execute(conn, block ?? statement));
+    }, options && this.control(options));
   }
 
   previewSql(table: TableInfo, page: TablePage): string {
     return pageQuery(this.qualified(table), page);
   }
 
-  async selectPage(table: TableInfo, page: TablePage, where?: string): Promise<StatementResult> {
+  async selectPage(table: TableInfo, page: TablePage, where?: string, options?: RunOptions): Promise<StatementResult> {
     const sql = pageQuery(this.qualified(table), page, filterCondition(where, 'oracle'));
-    const [result] = await runEach([sql], (statement) => this.run((conn) => this.execute(conn, statement, false)));
+    const [result] = await runEach([sql], (statement) => this.userCall((conn) => this.execute(conn, statement, false)), options && this.control(options));
     return result;
+  }
+
+  /**
+   * A user call through the queue, marked as the one Cancel may stop. Cancelled while still queued, it doesn't start;
+   * running, `break()` stops it on the same connection (ORA-01013). A break that reaches the server after the call
+   * finished would fail the next call instead, so after any break the same turn runs an empty block to take it.
+   */
+  private userCall<T>(work: (conn: Connection) => Promise<T>): Promise<T> {
+    const state: UserCall = { cancelled: false };
+    this.active = state;
+    return this.run(async (conn) => {
+      if (state.cancelled) throw new Error('ORA-01013: User requested cancel of current operation.');
+      state.conn = conn;
+      try {
+        return await work(conn);
+      } finally {
+        state.conn = undefined;
+        if (state.breaking) {
+          await state.breaking.catch(() => {});
+          await conn.execute('BEGIN NULL; END;').catch(() => {});
+        }
+      }
+    }).finally(() => {
+      if (this.active === state) this.active = undefined;
+    });
+  }
+
+  private control(options: RunOptions): RunControl {
+    return {
+      ...options,
+      cancel: async () => {
+        const state = this.active;
+        if (!state) return;
+        state.cancelled = true;
+        if (state.conn && !state.breaking) state.breaking = state.conn.break();
+        await state.breaking;
+      },
+      // oracleError keeps Oracle's message (the error number is in the text).
+      isCancelError: (err) => err instanceof Error && /\bORA-01013\b/.test(err.message),
+    };
   }
 
   async countRows(table: TableInfo, where?: string): Promise<string> {
@@ -1319,6 +1363,13 @@ END;`;
     });
     return this.forward.then((f) => f.port);
   }
+}
+
+/** A user call's state for Cancel: whether it was cancelled, its connection while it runs, and the break sent. */
+interface UserCall {
+  cancelled: boolean;
+  conn?: Connection;
+  breaking?: Promise<void>;
 }
 
 /**

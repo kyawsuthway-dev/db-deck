@@ -23,6 +23,7 @@ import type {
   ImportRow,
   IndexInfo,
   RowChange,
+  RunOptions,
   SchemaDiagram,
   SchemaEntry,
   ScriptOptions,
@@ -60,6 +61,7 @@ import {
   assembleDiagram,
   treeSchemas,
   type RawResult,
+  type RunControl,
 } from './common';
 
 const SYSTEM_SCHEMAS = ['mysql', 'information_schema', 'performance_schema', 'sys'];
@@ -279,24 +281,52 @@ export class MysqlDriver implements Driver {
     return rows;
   }
 
-  async query(sql: string): Promise<StatementResult[]> {
+  async query(sql: string, options?: RunOptions): Promise<StatementResult[]> {
     const conn = await this.getConnection();
-    return runEach(splitSql(sql, 'mysql'), (statement) => queryKeepingRows(conn, statement));
+    return runEach(splitSql(sql, 'mysql'), (statement) => queryKeepingRows(conn, statement), options && this.control(conn, options));
   }
 
   previewSql(table: TableInfo, page: TablePage): string {
     return buildPageQuery(qualifiedName(table), '`', page);
   }
 
-  async selectPage(table: TableInfo, page: TablePage, where?: string): Promise<StatementResult> {
+  async selectPage(table: TableInfo, page: TablePage, where?: string, options?: RunOptions): Promise<StatementResult> {
     const sql = buildPageQuery(qualifiedName(table), '`', page, filterCondition(where, 'mysql'));
     const conn = await this.getConnection();
-    const [result] = await runEach([sql], async (statement) => {
-      // A prepared statement refuses a second statement, a backstop to filterCondition's check.
-      const [rows, fields] = await conn.execute({ sql: statement, rowsAsArray: true });
-      return { columns: (fields ?? []).map((f) => f.name), rows: rows as unknown[][] };
-    });
+    const [result] = await runEach(
+      [sql],
+      async (statement) => {
+        // A prepared statement refuses a second statement, a backstop to filterCondition's check.
+        const [rows, fields] = await conn.execute({ sql: statement, rowsAsArray: true });
+        return { columns: (fields ?? []).map((f) => f.name), rows: rows as unknown[][] };
+      },
+      options && this.control(conn, options),
+    );
     return result;
+  }
+
+  /**
+   * Cancel with `KILL QUERY <thread id>` on a short-lived second connection with the same settings, closed in
+   * `finally`. It stops whatever the main connection is running, which is DB Deck's statement (QueryController runs
+   * one at a time per connection). `SLEEP()` returns 1 when killed instead of failing; runEach then keeps its result.
+   */
+  private control(conn: mysql.Connection, options: RunOptions): RunControl {
+    return {
+      ...options,
+      cancel: async () => {
+        const id = conn.threadId;
+        // KILL takes no parameters: the only value put into SQL text, checked to be an integer.
+        if (!Number.isSafeInteger(id)) return;
+        const killer = await this.createConnection();
+        try {
+          await killer.query(`KILL QUERY ${id}`);
+        } finally {
+          await killer.end().catch(() => {});
+        }
+      },
+      // ER_QUERY_INTERRUPTED
+      isCancelError: (err) => (err as { errno?: unknown } | undefined)?.errno === 1317,
+    };
   }
 
   async countRows(table: TableInfo, where?: string): Promise<string> {

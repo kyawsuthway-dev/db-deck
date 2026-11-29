@@ -23,6 +23,7 @@ import type {
   IndexInfo,
   ObjectKind,
   RowChange,
+  RunOptions,
   SchemaDiagram,
   SchemaEntry,
   ScriptOptions,
@@ -56,6 +57,7 @@ import {
   ScriptCancelled,
   standardLiteral,
   toDumpCell,
+  type RunControl,
   type WriteDialect,
   assembleDiagram,
 } from './common';
@@ -235,14 +237,18 @@ export class SqliteDriver implements Driver {
     return undefined;
   }
 
-  async query(sql: string): Promise<StatementResult[]> {
+  async query(sql: string, options?: RunOptions): Promise<StatementResult[]> {
     const db = await this.database();
-    const results = await runEach(splitSql(sql, 'sqlite'), async (statement) => {
-      const { columns, rows } = readStatement(db, statement);
-      // SQLite's change counter keeps the last DML count through DDL, so only report it for DML.
-      const isDml = /^(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(stripLeadingComments(statement));
-      return { columns, rows, affectedRows: columns.length === 0 && isDml ? db.getRowsModified() : undefined };
-    });
+    const results = await runEach(
+      splitSql(sql, 'sqlite'),
+      async (statement) => {
+        const { columns, rows } = readStatement(db, statement);
+        // SQLite's change counter keeps the last DML count through DDL, so only report it for DML.
+        const isDml = /^(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(stripLeadingComments(statement));
+        return { columns, rows, affectedRows: columns.length === 0 && isDml ? db.getRowsModified() : undefined };
+      },
+      options && betweenStatements(options),
+    );
     if (results.some((r) => !r.error && mightWrite(r.sql))) {
       if (!this.readOnly) this.save(db);
       // Read-only: something may have changed the in-memory copy (e.g. after PRAGMA query_only = OFF).
@@ -257,10 +263,10 @@ export class SqliteDriver implements Driver {
   }
 
   /** A single SELECT, so the file is never written back. */
-  async selectPage(table: TableInfo, page: TablePage, where?: string): Promise<StatementResult> {
+  async selectPage(table: TableInfo, page: TablePage, where?: string, options?: RunOptions): Promise<StatementResult> {
     const sql = buildPageQuery(quoteIdent(table.name, '"'), '"', page, filterCondition(where, 'sqlite'));
     const db = await this.database();
-    const [result] = await runEach([sql], async (statement) => readStatement(db, statement));
+    const [result] = await runEach([sql], async (statement) => readStatement(db, statement), options && betweenStatements(options));
     return result;
   }
 
@@ -726,4 +732,12 @@ function readStatement(db: Database, statement: string): { columns: string[]; ro
   } finally {
     stmt.free();
   }
+}
+
+/**
+ * sql.js runs each statement synchronously inside the extension host, so nothing can interrupt it: Cancel and the
+ * timeout take effect before the next statement (runEach checks between statements).
+ */
+function betweenStatements(options: RunOptions): RunControl {
+  return { ...options, cancel: async () => undefined, isCancelError: () => false };
 }

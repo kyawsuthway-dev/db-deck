@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- **Cancel a running query:** **Cancel** in the Results panel while a query runs or a table page loads, or **DB Deck: Cancel Running Query**. The database stops the statement (PostgreSQL, MySQL / MariaDB, SQL Server, Oracle; SQLite between statements), it shows *Cancelled.*, and nothing after it runs. A statement that finished before the cancel reached it keeps its result, with a note.
+- **Query timeout:** `dbDeck.query.timeoutSeconds` cancels statements that run longer, in SQL editors and table views (off by default).
+- Queries and table pages on the same connection now run one at a time; a second one shows that it's waiting for the first.
+
 ## 0.3.0 — 2026-11-29
 
 ### Added

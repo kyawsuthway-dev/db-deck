@@ -29,7 +29,8 @@ export type EditCommand = 'setNull' | 'deleteRows' | 'addRow';
 
 /** Messages sent to the webview (src/webview/results.ts). */
 export type ResultsMessage =
-  | { type: 'loading'; title: string; sql: string }
+  /** `waiting`: another DB Deck run on the same connection goes first. */
+  | { type: 'loading'; title: string; sql: string; waiting?: boolean }
   | { type: 'results'; title: string; results: StatementResult[]; table?: TableViewState };
 
 /** How copied cells are put on the clipboard. */
@@ -74,9 +75,11 @@ export type ResultsRequest =
   | { type: 'save'; changes: PendingChanges }
   /** The user clicked Apply or Cancel in the save confirmation (`confirmSave`). */
   | { type: 'applySave'; token: string }
-  | { type: 'cancelSave'; token: string };
+  | { type: 'cancelSave'; token: string }
+  /** Cancel the run on screen (Running… or the table view's busy state). The extension cancels only that run. */
+  | { type: 'cancel' };
 
-const REQUEST_TYPES = new Set(['page', 'sort', 'filter', 'export', 'copy', 'pending', 'save', 'applySave', 'cancelSave', 'hideColumns', 'count', 'copyValue']);
+const REQUEST_TYPES = new Set(['page', 'sort', 'filter', 'export', 'copy', 'pending', 'save', 'applySave', 'cancelSave', 'hideColumns', 'count', 'copyValue', 'cancel']);
 
 /** One reusable "Results" editor tab showing the latest run. */
 export class ResultsPanel implements vscode.Disposable {
@@ -94,6 +97,16 @@ export class ResultsPanel implements vscode.Disposable {
   showLoading(title: string, sql: string, column: vscode.ViewColumn): number {
     this.post({ type: 'loading', title, sql }, column);
     return ++this.runId;
+  }
+
+  /** Says whether the run on screen is waiting for another one on its connection, if it's still the one on screen. */
+  updateLoading(token: number, title: string, sql: string, waiting: boolean): void {
+    if (token === this.runId && this.last?.type === 'loading') this.post({ type: 'loading', title, sql, waiting: waiting || undefined });
+  }
+
+  /** The token of the latest run (the one whose results the panel will show). */
+  currentToken(): number {
+    return this.runId;
   }
 
   /** Starts a run that keeps the current grid on screen (the webview shows its own busy state). */

@@ -235,6 +235,30 @@ th button.sort:focus-visible {
   cursor: progress;
 }
 
+/* Cancel for the run on screen: inline in "Running…", floating over a dimmed table page. */
+.run-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.busy-status {
+  position: fixed;
+  top: 8px;
+  right: 16px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  color: var(--vscode-foreground);
+  background: var(--vscode-editorWidget-background);
+  border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border));
+  border-radius: 4px;
+}
+#root.busy button.cancel-run:not(:disabled) {
+  cursor: pointer;
+}
+
 /* Table-view filter: one SQL condition, like DBeaver's filter box. */
 .filter-bar {
   display: flex;

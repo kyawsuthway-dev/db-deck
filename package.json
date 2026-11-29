@@ -100,6 +100,7 @@
       { "command": "dbDeck.runQuery", "title": "Run Query", "category": "DB Deck", "icon": "$(play)" },
       { "command": "dbDeck.runAll", "title": "Run All", "category": "DB Deck", "icon": "$(run-all)" },
       { "command": "dbDeck.runStatement", "title": "Run Statement", "category": "DB Deck" },
+      { "command": "dbDeck.cancelRunningQuery", "title": "Cancel Running Query", "category": "DB Deck" },
       { "command": "dbDeck.explain", "title": "Explain", "category": "DB Deck" },
       { "command": "dbDeck.explainAnalyze", "title": "Explain Analyze", "category": "DB Deck" },
       { "command": "dbDeck.explainStatement", "title": "Explain Statement", "category": "DB Deck" },
@@ -313,6 +314,12 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Record queries run from SQL editors in the **Query History** view (per workspace, the 1,000 newest). The SQL is stored locally exactly as typed. Turning this off stops recording; use **Clear Query History** to remove what's there."
+        },
+        "dbDeck.query.timeoutSeconds": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "markdownDescription": "Cancel a statement that runs longer than this many seconds, in SQL editors and table views. `0` turns it off. SQLite can't stop a statement once it has started, so there it only stops the statements after it."
         },
         "dbDeck.envFiles": {
           "type": "array",
