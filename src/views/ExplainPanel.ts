@@ -1,10 +1,9 @@
 import * as vscode from 'vscode';
 import type { ConnectionManager } from '../connectionManager';
 import { errorMessage } from '../drivers/common';
-import { DB_KINDS, SERVER_TOOLS, typeLabel } from '../drivers';
-import { splitSql } from '../query/splitSql';
+import { analyzeProblem, DB_KINDS, explainStatement, isSqlType, SERVER_TOOLS, typeLabel } from '../drivers';
 import type { QueryController } from '../query/runQuery';
-import { readOnlyStatement, type PlanNode } from '../tools/plan';
+import type { PlanNode } from '../tools/plan';
 import { FormPanel } from './FormPanel';
 
 /** Messages to the Explain panel (src/webview/explainView.ts). */
@@ -16,9 +15,9 @@ export type ExplainMessage =
 export type ExplainRequest = { type: 'ready' } | { type: 'copyRaw' };
 
 /**
- * Explain / Explain Analyze for the statement in the SQL editor. One panel, reused for each plan (like Results).
- * Plain Explain never runs the statement; Explain Analyze does, so it's only offered for read-only statements,
- * and the driver runs it in a read-only transaction that is rolled back.
+ * Explain / Explain Analyze for the statement in a query editor (SQL or MongoDB). One panel, reused for each plan
+ * (like Results). Plain Explain never runs the statement; Explain Analyze does, so it's only offered for statements
+ * that read (`analyzeProblem`); SQL drivers run it in a read-only transaction that is rolled back.
  */
 export class Explainer implements vscode.Disposable {
   private panel?: ExplainPanel;
@@ -35,23 +34,16 @@ export class Explainer implements vscode.Disposable {
   async explain(analyze: boolean, uri?: unknown, offset?: unknown): Promise<void> {
     const picked = uri !== undefined ? this.queries.statementIn(uri, offset) : await this.queries.editorSql('cursor');
     if (!picked) return;
-    const config = this.manager.getSql(picked.connectionId);
-    if (!config) return;
-    const statements = splitSql(picked.sql, config.type).filter((s) => s.trim().replace(/;$/, '').trim());
-    if (statements.length !== 1) {
-      void vscode.window.showInformationMessage(
-        statements.length ? 'Explain works on one statement at a time: select just one, or put the cursor in it.' : 'There is no statement to explain.',
-      );
+    const config = this.manager.get(picked.connectionId);
+    if (!config || !SERVER_TOOLS[config.type].tools) return;
+    const target = explainStatement(config.type, picked.sql);
+    if ('problem' in target) {
+      void vscode.window.showInformationMessage(target.problem);
       return;
     }
-    const sql = statements[0];
+    const sql = target.statement;
     if (analyze) {
-      const refuse = !SERVER_TOOLS[config.type].explainAnalyze
-        ? `${typeLabel(config.type)} has no EXPLAIN ANALYZE.`
-        : (() => {
-            const check = readOnlyStatement(sql, config.type);
-            return check.ok ? undefined : check.reason;
-          })();
+      const refuse = analyzeProblem(config.type, sql);
       if (refuse) {
         const choice = await vscode.window.showInformationMessage(refuse, 'Explain Instead');
         if (choice) await this.show(picked.connectionId, sql, false);
@@ -66,7 +58,7 @@ export class Explainer implements vscode.Disposable {
   }
 
   private async show(connectionId: string, sql: string, analyze: boolean): Promise<void> {
-    const config = this.manager.getSql(connectionId);
+    const config = this.manager.get(connectionId);
     if (!config) return;
     if (!this.panel) {
       this.panel = new ExplainPanel(this.extensionUri);
@@ -86,9 +78,12 @@ export class Explainer implements vscode.Disposable {
       analyze,
     });
     try {
-      const result = await (await this.manager.getDriver(connectionId)).explain(sql, analyze);
+      const result = await (await this.manager.getTools(connectionId)).explain(sql, analyze);
       if (token !== this.run) return;
-      const note = [result.note, analyze ? 'Explain Analyze ran the statement in a read-only transaction on a separate connection, then rolled it back; temporary tables and SET from your editor’s session weren’t there.' : undefined]
+      const sqlNote = analyze && isSqlType(config.type)
+        ? 'Explain Analyze ran the statement in a read-only transaction on a separate connection, then rolled it back; temporary tables and SET from your editor’s session weren’t there.'
+        : undefined;
+      const note = [result.note, sqlNote]
         .filter(Boolean)
         .join(' ');
       panel.send({ type: 'plan', plan: result.plan, raw: result.raw, note: note || undefined, analyze });

@@ -87,7 +87,7 @@ function build(init: Init) {
   const notice = el('div', 'server-notice');
   tabs.panels.processes.insertBefore(notice, bodies.processes);
   if (!init.canEnd && init.processes) {
-    tabs.panels.processes.insertBefore(note('lock', 'Cancel Query and End Session are off: this connection is read-only.'), bodies.processes);
+    tabs.panels.processes.insertBefore(note('lock', `${init.canTerminate ? `${init.cancelLabel} and End Session are` : `${init.cancelLabel} is`} off: this connection is read-only.`), bodies.processes);
   }
 
   // Settings: filter by name, value or description, as you type.
@@ -125,7 +125,7 @@ function build(init: Init) {
     showProcesses(items: ServerProcess[]) {
       tabs.counts.processes.textContent = String(items.length);
       tabs.counts.processes.hidden = false;
-      bodies.processes.replaceChildren(items.length ? processTable(items, init.canEnd, init.canCancel) : note('info', 'No sessions.'));
+      bodies.processes.replaceChildren(items.length ? processTable(items, init) : note('info', `No ${init.noun}s.`));
     },
   };
 }
@@ -164,7 +164,8 @@ function table(headers: string[], rows: string[][], className: string): HTMLElem
   return wrap;
 }
 
-function processTable(items: ServerProcess[], canEnd: boolean, canCancel: boolean): HTMLElement {
+function processTable(items: ServerProcess[], init: Init): HTMLElement {
+  const { canEnd, canCancel, canTerminate } = init;
   const rows = items.map((p) => [p.id, p.user, p.database, p.client, p.state, p.seconds !== undefined ? duration(p.seconds) : '', p.query]);
   const wrap = table(['Id', 'User', 'Database', 'Client', 'State', 'Running', 'Query', ...(canEnd ? [''] : [])], rows, 'process-table');
   const trs = wrap.querySelectorAll('tbody tr');
@@ -179,7 +180,7 @@ function processTable(items: ServerProcess[], canEnd: boolean, canCancel: boolea
     tr.cells[6].classList.add('query-cell');
     if (!canEnd) return;
     const actions = el('td', 'row-actions');
-    const cancel = el('button', 'link-button', 'Cancel Query');
+    const cancel = el('button', 'link-button', init.cancelLabel);
     cancel.type = 'button';
     cancel.disabled = !p.query;
     cancel.addEventListener('click', () => vscode.postMessage({ type: 'end', id: p.id, how: 'cancel' }));
@@ -188,7 +189,8 @@ function processTable(items: ServerProcess[], canEnd: boolean, canCancel: boolea
     end.addEventListener('click', () => vscode.postMessage({ type: 'end', id: p.id, how: 'terminate' }));
     // SQL Server can't cancel another session's statement, only end the session (SERVER_TOOLS.cancelQuery).
     if (canCancel) actions.append(cancel);
-    actions.append(end);
+    // MongoDB has operations, not sessions to end.
+    if (canTerminate) actions.append(end);
     tr.append(actions);
   });
   return wrap;

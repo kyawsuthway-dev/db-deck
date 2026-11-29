@@ -2,6 +2,9 @@ import type * as mongodbType from 'mongodb';
 import { randomUUID } from 'crypto';
 import { parseMongoOptions } from '../shared/mongoOptions';
 import { DocumentConflict, reorderedField, type DocumentChange } from '../document/changes';
+import { documentGrid } from '../document/grid';
+import { explainable, parseStatement, readingStatement, splitShellRanges, type ShellStatement } from '../document/shellStatement';
+import { parseMongoPlan } from '../tools/plan';
 import { parseFilter, parseValue, ShellSyntaxError, type ShellValue } from '../document/shellSyntax';
 import { shellText } from '../document/values';
 import { localForward, type LocalForward } from '../ssh/localForward';
@@ -12,10 +15,14 @@ import type {
   DocumentDriver,
   DocumentIndex,
   DocumentQuery,
+  ExplainResult,
   RunOptions,
+  ServerItem,
+  ServerProcess,
+  StatementResult,
   StreamOpener,
 } from '../types';
-import { CANCELLED, cancelledAfter, errorMessage } from './common';
+import { CANCELLED, cancelledAfter, errorMessage, formatDuration, MAX_ROWS, runEach, type RawResult } from './common';
 
 type Mongo = typeof mongodbType;
 type MongoClient = mongodbType.MongoClient;
@@ -157,6 +164,57 @@ export class MongoDriver implements DocumentDriver {
     }
   }
 
+  /**
+   * The query editor's text (decisions P7–P9): every statement is parsed first, so a syntax error or a write on a
+   * read-only connection runs nothing. Then each runs in turn through `runEach` (Cancel and the timeout: killOp of
+   * the statement's `comment`), `use` switching the database for the ones after it.
+   */
+  async query(text: string, options?: RunOptions): Promise<StatementResult[]> {
+    const statements: { text: string; st: ShellStatement }[] = [];
+    for (const r of splitShellRanges(text)) {
+      let st: ShellStatement;
+      try {
+        st = parseStatement(r.text);
+      } catch (err) {
+        return [{ sql: r.text, columns: [], rows: [], durationMs: 0, error: errorMessage(err) }];
+      }
+      if (this.config.readOnly && !readingStatement(st)) {
+        return [{ sql: r.text, columns: [], rows: [], durationMs: 0, error: 'This connection is read-only, so DB Deck runs only statements that read (find, aggregate without $out / $merge, counts, reading commands).' }];
+      }
+      statements.push({ text: r.text, st });
+    }
+    if (!statements.length) return [];
+    const client = await this.getClient();
+    let database = this.config.database ?? '';
+    let tag = '';
+    let next = 0;
+    const results = await runEach(
+      statements.map((x) => x.text),
+      async () => {
+        const { st } = statements[next++];
+        tag = `DB Deck ${randomUUID()}`;
+        if (st.kind === 'use') {
+          database = st.database;
+          return { columns: [], rows: [], messages: [`Using database ${st.database}.`] };
+        }
+        try {
+          return await this.runStatement(client, st, database, tag);
+        } catch (err) {
+          // A cancelled statement's error stays as it is, so runEach can tell it apart.
+          throw interrupted(err) ? err : mongoError(err);
+        }
+      },
+      {
+        ...options,
+        cancel: () => this.killByComment(client, tag),
+        isCancelError: interrupted,
+      },
+    );
+    // A `use` among other statements is only how they found their database: its own result would be noise.
+    const shown = results.filter((r, i) => !(statements[i]?.st.kind === 'use' && !r.error && statements.length > 1));
+    return shown.length ? shown : results;
+  }
+
   editProblem(doc: Record<string, unknown>): string | undefined {
     const field = reorderedField(doc);
     if (field !== undefined) {
@@ -255,6 +313,260 @@ export class MongoDriver implements DocumentDriver {
       throw new Error(`Change ${saved + 1} failed: ${errorMessage(mongoError(err))}${before}`);
     } finally {
       await session?.endSession().catch(() => {});
+    }
+  }
+
+  /** One parsed statement (not `use`) on `database`, its result as grid cells in mongosh notation. */
+  private async runStatement(client: MongoClient, st: ShellStatement, database: string, tag: string): Promise<RawResult> {
+    const { mongodb } = mongodbLib();
+    const bson = (v: ShellValue | undefined, ordered = false): unknown => (v === undefined ? undefined : toValue(v, mongodb, ordered));
+    const needDb = () => {
+      if (!database) throw new Error('No database chosen: start with use <database> (this connection names none).');
+      return database;
+    };
+    switch (st.kind) {
+      case 'use':
+        return { columns: [], rows: [] };
+      case 'show':
+        if (st.what === 'databases') {
+          const dbs = await this.listDatabases();
+          return { columns: ['name'], rows: dbs.map((d) => [d.name]) };
+        }
+        return { columns: ['name', 'type'], rows: (await this.listCollections(needDb())).map((c) => [c.name, c.kind]) };
+      case 'command': {
+        const command = { ...(bson(st.command) as Record<string, unknown>) };
+        command.comment ??= tag;
+        return documents([await client.db(st.admin ? 'admin' : needDb()).command(command)]);
+      }
+      case 'method':
+        break;
+    }
+    const coll = client.db(needDb()).collection(st.collection);
+    const a = st.args;
+    const options = (i: number) => ({ ...((bson(a[i]) as Record<string, unknown> | undefined) ?? {}), comment: tag });
+    const filter = (i: number) => (bson(a[i]) ?? {}) as mongodbType.Filter<mongodbType.Document>;
+    const one = (doc: object) => documents([doc]);
+    // Counts the driver computes are JavaScript numbers, which mongosh notation would print as doubles (1.0).
+    const int = (n: unknown) => new mongodb.Int32(Number(n));
+    // A typed whole number is a JavaScript number here but stored as Int32 (BSON's rule): show it as stored.
+    const stored = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) ? new mongodb.Int32(v) : v);
+    switch (st.method) {
+      case 'find': {
+        if (st.chain.some((x) => x.name === 'count')) return scalar('count', await coll.countDocuments(filter(0), { comment: tag }));
+        // One more than shown, so runEach can say there are more.
+        return documents(await findCursor(coll, st, mongodb, tag, MAX_ROWS + 1).toArray(), 'No documents matched.');
+      }
+      case 'findOne': {
+        const doc = await coll.findOne(filter(0), { ...options(2), ...(a[1] && a[1].t !== 'null' ? { projection: bson(a[1]) as mongodbType.Document } : {}) });
+        return documents(doc ? [doc] : [], 'No document matched.');
+      }
+      case 'aggregate': {
+        const cursor = coll.aggregate((bson(a[0]) as mongodbType.Document[] | undefined) ?? [], options(1));
+        const docs: mongodbType.Document[] = [];
+        for await (const doc of cursor) {
+          docs.push(doc);
+          if (docs.length > MAX_ROWS) break;
+        }
+        await cursor.close();
+        return documents(docs, 'The pipeline returned no documents.');
+      }
+      case 'countDocuments':
+        return scalar('count', await coll.countDocuments(filter(0), options(1)));
+      case 'estimatedDocumentCount':
+        return scalar('count', await coll.estimatedDocumentCount(options(0)));
+      case 'distinct': {
+        const values = await coll.distinct(String(bson(a[0])), filter(1), options(2));
+        return { columns: ['value'], rows: values.slice(0, MAX_ROWS + 1).map((v) => [shellText(v)]) };
+      }
+      case 'insertOne': {
+        const doc = withId(bson(a[0], true) as Map<string, unknown>, mongodb);
+        await coll.insertOne(doc as unknown as mongodbType.Document, options(1));
+        return one({ acknowledged: true, insertedId: stored(doc.get('_id')) });
+      }
+      case 'insertMany': {
+        const docs = (bson(a[0], true) as Map<string, unknown>[]).map((d) => withId(d, mongodb));
+        await coll.insertMany(docs as unknown as mongodbType.Document[], options(1));
+        return one({ acknowledged: true, insertedIds: Object.fromEntries(docs.map((d, i) => [String(i), stored(d.get('_id'))])) });
+      }
+      case 'updateOne':
+      case 'updateMany': {
+        const update = bson(a[1]) as mongodbType.UpdateFilter<mongodbType.Document> | mongodbType.Document[];
+        const r = st.method === 'updateOne' ? await coll.updateOne(filter(0), update, options(2)) : await coll.updateMany(filter(0), update, options(2));
+        return one(writeResult(r, int));
+      }
+      case 'replaceOne':
+        return one(writeResult(await coll.replaceOne(filter(0), bson(a[1], true) as mongodbType.Document, options(2)), int));
+      case 'deleteOne':
+      case 'deleteMany': {
+        const r = st.method === 'deleteOne' ? await coll.deleteOne(filter(0), options(1)) : await coll.deleteMany(filter(0), options(1));
+        return one({ acknowledged: r.acknowledged, deletedCount: int(r.deletedCount) });
+      }
+      case 'findOneAndUpdate': {
+        const doc = await coll.findOneAndUpdate(filter(0), bson(a[1]) as mongodbType.Document, options(2));
+        return documents(doc ? [doc] : [], 'No document matched.');
+      }
+      case 'findOneAndReplace': {
+        const doc = await coll.findOneAndReplace(filter(0), bson(a[1], true) as mongodbType.Document, options(2));
+        return documents(doc ? [doc] : [], 'No document matched.');
+      }
+      case 'findOneAndDelete': {
+        const doc = await coll.findOneAndDelete(filter(0), options(1));
+        return documents(doc ? [doc] : [], 'No document matched.');
+      }
+      case 'createIndex':
+        return scalar('name', await coll.createIndex(bson(a[0]) as mongodbType.IndexSpecification, (bson(a[1]) as mongodbType.CreateIndexesOptions | undefined) ?? {}));
+      case 'dropIndex':
+        return one(await coll.dropIndex(bson(a[0]) as string));
+      case 'drop':
+        return scalar('dropped', await coll.drop());
+    }
+  }
+
+  /**
+   * Explain (queryPlanner: never runs it) or Explain Analyze (executionStats: runs the reading statement) of one
+   * find / findOne / aggregate / countDocuments / distinct, on the database of the `use` before it.
+   */
+  async explain(statement: string, analyze: boolean): Promise<ExplainResult> {
+    const { mongodb } = mongodbLib();
+    let database = this.config.database ?? '';
+    let st: ShellStatement | undefined;
+    for (const r of splitShellRanges(statement)) {
+      const parsed = parseStatement(r.text);
+      if (parsed.kind === 'use') database = parsed.database;
+      else st = parsed;
+    }
+    if (!st || !explainable(st) || st.kind !== 'method') throw new Error('MongoDB Explain works on find, findOne, aggregate, countDocuments and distinct.');
+    if (analyze && !readingStatement(st)) throw new Error('Explain Analyze runs the statement, so it only explains statements that read.');
+    if (!database) throw new Error('No database chosen: start with use <database> (this connection names none).');
+    const verbosity = analyze ? 'executionStats' : 'queryPlanner';
+    const client = await this.getClient();
+    const db = client.db(database);
+    const coll = db.collection(st.collection);
+    const bson = (v: ShellValue | undefined) => (v === undefined ? undefined : toValue(v, mongodb, false));
+    const tag = `DB Deck ${randomUUID()}`;
+    let doc: mongodbType.Document;
+    try {
+      switch (st.method) {
+        case 'find':
+          doc = await findCursor(coll, st, mongodb, tag, 0).explain(verbosity);
+          break;
+        case 'findOne':
+          doc = await findCursor(coll, st, mongodb, tag, 1).explain(verbosity);
+          break;
+        case 'aggregate':
+          doc = await coll.aggregate((bson(st.args[0]) as mongodbType.Document[] | undefined) ?? [], { ...((bson(st.args[1]) as object | undefined) ?? {}), comment: tag }).explain(verbosity);
+          break;
+        case 'countDocuments':
+          doc = await db.command({ explain: { count: st.collection, query: bson(st.args[0]) ?? {} }, verbosity });
+          break;
+        default:
+          doc = await db.command({ explain: { distinct: st.collection, key: String(bson(st.args[0])), query: bson(st.args[1]) ?? {} }, verbosity });
+      }
+    } catch (err) {
+      throw mongoError(err);
+    }
+    return {
+      plan: parseMongoPlan(doc, (v) => shellText(v)),
+      raw: shellText(doc, 2),
+      note: analyze ? 'Explain Analyze ran the statement (executionStats); it only reads.' : undefined,
+    };
+  }
+
+  /** Version, uptime, connections, operations, memory and replication; values the login can't read are "n/a". */
+  async serverStatus(): Promise<ServerItem[]> {
+    const admin = (await this.getClient()).db('admin');
+    const ask = (command: mongodbType.Document) => admin.command(command).then((r) => r, (err: unknown) => err as Error);
+    const [build, status, hello] = await Promise.all([ask({ buildInfo: 1 }), ask({ serverStatus: 1 }), ask({ hello: 1 })]);
+    const items: ServerItem[] = [];
+    const missing = (err: Error, role: string) => (unauthorized(err) ? { value: 'n/a', detail: `Needs the ${role} role` } : { value: 'n/a', detail: errorMessage(err) });
+    items.push(build instanceof Error ? { label: 'Version', ...missing(build, 'clusterMonitor') } : { label: 'Version', value: `MongoDB ${String(build.version)}` });
+    if (status instanceof Error) {
+      for (const label of ['Uptime', 'Connections', 'Operations', 'Memory']) items.push({ label, ...missing(status, 'clusterMonitor') });
+    } else {
+      const s = status as Record<string, Record<string, unknown> | unknown>;
+      const part = (k: string) => (s[k] && typeof s[k] === 'object' ? (s[k] as Record<string, unknown>) : {});
+      const conn = part('connections');
+      const ops = part('opcounters');
+      const mem = part('mem');
+      items.push(
+        { label: 'Uptime', value: formatDuration(Number(s.uptime)) },
+        { label: 'Host', value: String(s.host ?? '') },
+        { label: 'Connections', value: `${Number(conn.current)} open`, detail: `${Number(conn.available)} available` },
+        {
+          label: 'Operations',
+          value: `${['query', 'insert', 'update', 'delete'].reduce((sum, k) => sum + Number(ops[k] ?? 0), 0).toLocaleString('en-US')}`,
+          detail: ['query', 'insert', 'update', 'delete', 'getmore', 'command'].map((k) => `${k} ${Number(ops[k] ?? 0).toLocaleString('en-US')}`).join(', '),
+        },
+        { label: 'Memory', value: `${Number(mem.resident)} MB resident`, detail: `${Number(mem.virtual)} MB virtual` },
+        { label: 'Storage engine', value: String(part('storageEngine').name ?? '') },
+      );
+    }
+    if (!(hello instanceof Error)) {
+      const h = hello as Record<string, unknown>;
+      items.push({
+        label: 'Replication',
+        value: typeof h.setName === 'string' ? `Replica set ${h.setName}` : h.msg === 'isdbgrid' ? 'Sharded cluster (mongos)' : 'Standalone',
+        detail: typeof h.setName === 'string' ? (h.isWritablePrimary ? 'This member is the primary' : 'This member is a secondary') : undefined,
+      });
+    }
+    return items;
+  }
+
+  /** The server's parameters (getParameter '*'), sorted by name. */
+  async serverSettings(): Promise<ServerItem[]> {
+    const admin = (await this.getClient()).db('admin');
+    let result: mongodbType.Document;
+    try {
+      result = await admin.command({ getParameter: '*' });
+    } catch (err) {
+      if (unauthorized(err)) throw new Error('Reading the server’s parameters needs the clusterMonitor role (getParameter).');
+      throw mongoError(err);
+    }
+    return Object.entries(result)
+      .filter(([k]) => k !== 'ok' && !k.startsWith('$') && k !== 'operationTime')
+      .map(([label, v]) => ({ label, value: typeof v === 'string' ? v : shellText(v) }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }
+
+  /** Operations running on the server ($currentOp): everyone's with the inprog privilege, otherwise the login's own. */
+  async listProcesses(): Promise<ServerProcess[]> {
+    const admin = (await this.getClient()).db('admin');
+    const read = (allUsers: boolean) => admin.aggregate([{ $currentOp: { allUsers, idleConnections: false } }]).toArray();
+    let ops: mongodbType.Document[];
+    try {
+      ops = await read(true);
+    } catch (err) {
+      if (!unauthorized(err)) throw mongoError(err);
+      ops = await read(false);
+    }
+    return ops
+      .filter((op) => !(op.command?.aggregate !== undefined && Array.isArray(op.command?.pipeline) && op.command.pipeline[0]?.$currentOp))
+      .map((op) => {
+        const app = String(op.appName ?? op.clientMetadata?.application?.name ?? '');
+        const command = op.command ? { ...op.command } : undefined;
+        if (command) delete command.lsid;
+        const micro = op.microsecs_running !== undefined ? Number(op.microsecs_running) / 1e6 : undefined;
+        return {
+          id: String(op.opid),
+          user: String(op.effectiveUsers?.[0]?.user ?? ''),
+          database: typeof op.ns === 'string' ? op.ns.split('.')[0] : '',
+          client: [app, op.client].filter(Boolean).join(' · '),
+          state: [op.op, op.active ? 'active' : 'idle'].filter(Boolean).join(', '),
+          seconds: op.secs_running !== undefined ? Number(op.secs_running) : micro !== undefined ? Math.floor(micro) : undefined,
+          query: command ? shellText(command) : '',
+          own: app === 'DB Deck',
+        };
+      });
+  }
+
+  /** Kill Op (killOp). MongoDB stops operations; there's no session to end here. */
+  async endProcess(id: string, how: 'cancel' | 'terminate'): Promise<void> {
+    if (how !== 'cancel') throw new Error('MongoDB stops operations (Kill Op); it has no sessions to end here.');
+    if (!/^(\d+|[\w.-]+:\d+)$/.test(id)) throw new Error('That isn’t an operation id.');
+    try {
+      await (await this.getClient()).db('admin').command({ killOp: 1, op: /^\d+$/.test(id) ? Number(id) : id });
+    } catch (err) {
+      throw mongoError(err);
     }
   }
 
@@ -479,6 +791,82 @@ function callValue(v: ShellValue & { t: 'call' }, m: Mongo): unknown {
       return m.Binary.createFromBase64(data!, sub);
     }
   }
+}
+
+/** A statement's argument as BSON; documents that are stored keep the typed field order (`ordered`). */
+function toValue(v: ShellValue, m: Mongo, ordered: boolean): unknown {
+  try {
+    return toBson(v, m, ordered);
+  } catch (err) {
+    if (err instanceof FilterValueError) throw new Error(err.message);
+    throw err;
+  }
+}
+
+/** A find statement's cursor with its chain; `cap` (0: none) limits what's fetched below the typed limit. */
+function findCursor(coll: mongodbType.Collection, st: ShellStatement & { kind: 'method' }, m: Mongo, tag: string, cap: number): mongodbType.FindCursor {
+  const value = (v: ShellValue | undefined) => (v === undefined ? undefined : toValue(v, m, false));
+  const [filterArg, projection, options] = st.args;
+  const cursor = coll.find((value(filterArg) ?? {}) as mongodbType.Filter<mongodbType.Document>, {
+    ...((value(options) as object | undefined) ?? {}),
+    ...(projection && projection.t !== 'null' ? { projection: value(projection) as mongodbType.Document } : {}),
+    comment: tag,
+  });
+  let limit = 0;
+  for (const c of st.chain) {
+    if (c.name === 'sort') cursor.sort(sortPairs(c.args[0]));
+    else if (c.name === 'limit') limit = Number((c.args[0] as { raw: string }).raw);
+    else if (c.name === 'skip') cursor.skip(Number((c.args[0] as { raw: string }).raw));
+    else if (c.name === 'project' || c.name === 'projection') cursor.project(value(c.args[0]) as mongodbType.Document);
+  }
+  const n = limit > 0 && cap > 0 ? Math.min(limit, cap) : limit || cap;
+  if (n > 0) cursor.limit(n);
+  return cursor;
+}
+
+/** The server refused for lack of a role (Unauthorized, 13). */
+function unauthorized(err: unknown): boolean {
+  const e = err as { code?: unknown; codeName?: unknown } | undefined;
+  return e?.codeName === 'Unauthorized' || Number(e?.code) === 13;
+}
+
+/** A sort document as pairs: typed order kept, numeric field names included. */
+function sortPairs(v: ShellValue | undefined): [string, mongodbType.SortDirection][] {
+  if (v?.t !== 'object') return [];
+  return v.entries.map(([k, x]) => {
+    const n = x.t === 'number' ? Number(x.raw) : NaN;
+    if (n === 1 || n === -1) return [k, n];
+    if (x.t === 'object' && x.entries.length === 1 && x.entries[0][0] === '$meta' && x.entries[0][1].t === 'string') return [k, { $meta: x.entries[0][1].v } as mongodbType.SortDirection];
+    throw new Error(`Sort by ${k}: use 1 (ascending) or -1 (descending).`);
+  });
+}
+
+/** A document's own _id first when it has none, so the id shown is the one stored. */
+function withId(doc: Map<string, unknown>, m: Mongo): Map<string, unknown> {
+  return doc.has('_id') ? doc : new Map<string, unknown>([['_id', new m.ObjectId()], ...doc]);
+}
+
+/** Documents as grid cells (mongosh notation), or a message when there are none. */
+function documents(docs: object[], none = 'No documents.'): RawResult {
+  if (!docs.length) return { columns: [], rows: [], messages: [none] };
+  const grid = documentGrid(docs as Record<string, unknown>[]);
+  return { columns: grid.columns, rows: grid.rows };
+}
+
+function scalar(column: string, value: unknown): RawResult {
+  const text = typeof value === 'string' ? value : typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : shellText(value);
+  return { columns: [column], rows: [[text]] };
+}
+
+/** An update / replace result as mongosh prints it. */
+function writeResult(r: mongodbType.UpdateResult, int: (n: unknown) => unknown): Record<string, unknown> {
+  return {
+    acknowledged: r.acknowledged,
+    ...(r.upsertedId !== null && r.upsertedId !== undefined ? { insertedId: r.upsertedId } : {}),
+    matchedCount: int(r.matchedCount),
+    modifiedCount: int(r.modifiedCount),
+    upsertedCount: int(r.upsertedCount),
+  };
 }
 
 /** IPv6 addresses go in brackets in a connection string. */

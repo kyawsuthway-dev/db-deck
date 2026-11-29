@@ -7,11 +7,12 @@ import { TableEditor } from './edit/applyEdits';
 import { ResultsExporter } from './export/exportResults';
 import { QueryHistory } from './history/queryHistory';
 import { PAGE_SIZE, QueryController } from './query/runQuery';
-import { offerHiddenKinds } from './drivers';
+import { DB_FAMILY, EDITOR_LANGUAGE, offerHiddenKinds } from './drivers';
 import { SqlEditor } from './query/sqlEditor';
+import { MongoEditor } from './document/mongoEditor';
 import { SavedQueries } from './saved/savedQueries';
 import { ConnectionFolderNode, ConnectionNode, ConnectionsTree, DatabaseNode, EnvGroupNode, FolderNode, SchemaNode, ObjectNode, TableNode, tableLabel, type TreeNode } from './tree/ConnectionsTree';
-import { CollectionNode } from './tree/documentTree';
+import { CollectionNode, MongoDatabaseNode } from './tree/documentTree';
 import { ObjectCommands } from './tree/objectCommands';
 import { HistoryNode, HistoryTree } from './tree/HistoryTree';
 import { SavedQueriesTree, SavedQueryNode } from './tree/SavedQueriesTree';
@@ -39,6 +40,7 @@ export function activate(context: vscode.ExtensionContext) {
   const exporter = new ResultsExporter(manager, panel, queries);
   const editor = new TableEditor(manager, panel, queries);
   const sqlEditor = new SqlEditor(manager, queries);
+  const mongoEditor = new MongoEditor(manager, queries, queries.collections);
   const history = new QueryHistory(context, manager, queries);
   const historyTree = new HistoryTree(history);
   const saved = new SavedQueries(context, manager, queries);
@@ -91,6 +93,7 @@ export function activate(context: vscode.ExtensionContext) {
     exporter,
     editor,
     sqlEditor,
+    mongoEditor,
     history,
     historyTree,
     saved,
@@ -183,6 +186,7 @@ export function activate(context: vscode.ExtensionContext) {
     command('refresh', (node?: TreeNode) => {
       // Editor suggestions reload the schema too.
       sqlEditor.clearSchema(node instanceof ConnectionNode ? node.config.id : node instanceof TableNode ? node.connectionId : undefined);
+      mongoEditor.clear();
       tree.refresh(node);
     }),
 
@@ -192,7 +196,7 @@ export function activate(context: vscode.ExtensionContext) {
       await manager.disconnect(node.config.id);
     }),
 
-    command('newQuery', async (node?: ConnectionNode | DatabaseNode | SchemaNode | TableNode) => {
+    command('newQuery', async (node?: ConnectionNode | DatabaseNode | SchemaNode | TableNode | MongoDatabaseNode) => {
       if (node instanceof TableNode) {
         const driver = await manager.getDriver(node.connectionId);
         await queries.newQuery(node.connectionId, driver.previewSql(node.table, { limit: PAGE_SIZE, offset: 0, orderBy: [] }));
@@ -203,16 +207,22 @@ export function activate(context: vscode.ExtensionContext) {
         await queries.newQuery(node.connectionId, note);
       } else if (node instanceof DatabaseNode) {
         await queries.newQuery(node.connectionId);
+      } else if (node instanceof MongoDatabaseNode) {
+        // The editor's statements run on the database of the `use` above them (shellStatement.ts runText).
+        await queries.newQuery(node.connectionId, `use ${node.name}\n\n`);
       } else {
         await queries.newQuery(node?.config.id);
       }
     }),
-    command('openSavedQuery', async (node?: DatabaseNode | SchemaNode) => {
-      // Every connection, .env ones too (pickConnection leaves them out: it's for editing and removing).
+    command('openSavedQuery', async (node?: DatabaseNode | SchemaNode | MongoDatabaseNode) => {
+      // Every connection with query editors, .env ones too (pickConnection leaves them out: it's for editing and removing).
       const connectionId =
         node?.connectionId ??
         (await vscode.window.showQuickPick(
-          manager.listSql().map((c) => ({ label: c.name, id: c.id })),
+          manager
+            .list()
+            .filter((c) => EDITOR_LANGUAGE[DB_FAMILY[c.type]])
+            .map((c) => ({ label: c.name, id: c.id })),
           { placeHolder: 'Connection whose saved query to open' },
         ))?.id;
       if (connectionId) await saved.pickAndOpen(connectionId);

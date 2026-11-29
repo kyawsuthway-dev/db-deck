@@ -20,6 +20,11 @@ export type ServerMessage =
       canEnd: boolean;
       /** Cancel Query is offered (SERVER_TOOLS.cancelQuery; SQL Server can only end a session). */
       canCancel: boolean;
+      /** End Session is offered (MongoDB has operations, not sessions). */
+      canTerminate: boolean;
+      /** What a process is called ("session", "operation") and the cancel button's label ("Cancel Query", "Kill Op"). */
+      noun: string;
+      cancelLabel: string;
     }
   | { type: 'status'; items: ServerItem[] }
   | { type: 'settings'; items: ServerItem[] }
@@ -44,7 +49,8 @@ export class ServerPanels implements vscode.Disposable {
   ) {}
 
   open(connectionId: string): void {
-    if (!this.manager.getSql(connectionId)) return;
+    const config = this.manager.get(connectionId);
+    if (!config || !SERVER_TOOLS[config.type].tools) return;
     this.panels.open(connectionId, () => new ServerPanel(this.extensionUri, this.manager, connectionId));
   }
 
@@ -64,12 +70,12 @@ class ServerPanel extends FormPanel<ServerMessage> {
     private readonly manager: ConnectionManager,
     private readonly connectionId: string,
   ) {
-    super(extensionUri, 'dbDeck.server', `Server: ${manager.getSql(connectionId)?.name ?? ''}`, 'serverView');
+    super(extensionUri, 'dbDeck.server', `Server: ${manager.get(connectionId)?.name ?? ''}`, 'serverView');
   }
 
   protected async onMessage(msg: Record<string, unknown>): Promise<void> {
-    const config = this.manager.getSql(this.connectionId);
-    if (!config) return;
+    const config = this.manager.get(this.connectionId);
+    if (!config || !SERVER_TOOLS[config.type].tools) return;
     const tools = SERVER_TOOLS[config.type];
     if (msg.type === 'ready') {
       const kind = DB_KINDS.find((k) => k.type === config.type);
@@ -81,6 +87,9 @@ class ServerPanel extends FormPanel<ServerMessage> {
         processes: tools.processes,
         canEnd: tools.processes && !config.readOnly,
         canCancel: tools.cancelQuery,
+        canTerminate: tools.endSession,
+        noun: tools.noun,
+        cancelLabel: tools.cancelLabel,
       });
       for (const tab of TABS) if (tab !== 'processes' || tools.processes) void this.load(tab);
     } else if (msg.type === 'refresh' && TABS.includes(msg.tab as ServerTab)) {
@@ -95,7 +104,7 @@ class ServerPanel extends FormPanel<ServerMessage> {
     const token = ++this.loads[tab];
     this.post({ type: 'loading', tab });
     try {
-      const driver = await this.manager.getDriver(this.connectionId);
+      const driver = await this.manager.getTools(this.connectionId);
       if (tab === 'status') {
         const items = await driver.serverStatus();
         if (token === this.loads[tab]) this.post({ type: 'status', items });
@@ -115,11 +124,13 @@ class ServerPanel extends FormPanel<ServerMessage> {
 
   /** Cancel Query / End Session, after a modal that names the session. Checked again here, not only in the page. */
   private async end(id: string, how: 'cancel' | 'terminate'): Promise<void> {
-    const config = this.manager.getSql(this.connectionId);
+    const config = this.manager.get(this.connectionId);
     if (!config || !SERVER_TOOLS[config.type].processes) return;
-    if (how === 'cancel' && !SERVER_TOOLS[config.type].cancelQuery) return;
+    const tools = SERVER_TOOLS[config.type];
+    if (how === 'cancel' && !tools.cancelQuery) return;
+    if (how === 'terminate' && !tools.endSession) return;
     if (config.readOnly) {
-      this.post({ type: 'notice', text: 'This connection is read-only: DB Deck doesn’t cancel queries or end sessions through it.', tone: 'error' });
+      this.post({ type: 'notice', text: `This connection is read-only: DB Deck doesn’t ${tools.cancelLabel.toLowerCase()} or end sessions through it.`, tone: 'error' });
       return;
     }
     const session = this.sessions.find((s) => s.id === id);
@@ -131,13 +142,16 @@ class ServerPanel extends FormPanel<ServerMessage> {
     const own = session.own ? ' This is one of DB Deck’s own connections.' : '';
     const [question, detail, action] =
       how === 'cancel'
-        ? [`Cancel the query in session ${id}?`, `${what}\n\nThe running statement stops with an error; the session stays open.${own}`, 'Cancel Query']
+        ? tools.noun === 'session'
+          ? [`Cancel the query in session ${id}?`, `${what}\n\nThe running statement stops with an error; the session stays open.${own}`, tools.cancelLabel]
+          : [`${tools.cancelLabel} ${id}?`, `${what}\n\nThe ${tools.noun} stops with an error; the client stays connected.${own}`, tools.cancelLabel]
         : [`End session ${id}?`, `${what}\n\nThe session is disconnected and its open transaction is rolled back.${own}`, 'End Session'];
     const choice = await vscode.window.showWarningMessage(question, { modal: true, detail }, action);
     if (choice !== action) return;
     try {
-      await (await this.manager.getDriver(this.connectionId)).endProcess(id, how);
-      this.post({ type: 'notice', text: how === 'cancel' ? `Asked session ${id} to cancel its query.` : `Ended session ${id}.`, tone: 'info' });
+      await (await this.manager.getTools(this.connectionId)).endProcess(id, how);
+      const done = how === 'terminate' ? `Ended session ${id}.` : tools.noun === 'session' ? `Asked session ${id} to cancel its query.` : `Asked the server to stop ${tools.noun} ${id}.`;
+      this.post({ type: 'notice', text: done, tone: 'info' });
     } catch (err) {
       this.post({ type: 'notice', text: errorMessage(err), tone: 'error' });
     }
