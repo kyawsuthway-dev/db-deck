@@ -327,7 +327,7 @@ export const DB_KINDS: DbKind[] = [
       },
     },
   },
-  // Not SQL (DB_FAMILY): their drivers come in their own phases; until then they're hidden and can't be opened.
+  // Not SQL (DB_FAMILY): their own driver contracts (DocumentDriver, KeyValueDriver).
   {
     label: 'MongoDB',
     type: 'mongodb',
@@ -345,9 +345,8 @@ export const DB_KINDS: DbKind[] = [
     sshLocalPort: true,
     userOptional: true,
     mongoFields: true,
-    // No read-only session in MongoDB: until editing exists (phase 3) nothing writes; then DB Deck refuses writes.
+    // No read-only session in MongoDB: DB Deck refuses writes itself (editor statements, document edits).
     readOnlyNote: 'MongoDB has no read-only session, so DB Deck itself refuses anything that writes on this connection. A guard against mistakes, not a security boundary: for a real guarantee, sign in as a user with the read role.',
-    hidden: true,
   },
   {
     label: 'Redis',
@@ -368,7 +367,6 @@ export const DB_KINDS: DbKind[] = [
     databaseIndex: true,
     sslModes: ['off', 'require', 'no-verify'],
     readOnlyNote: 'Redis has no read-only session, so DB Deck itself runs only commands that read on this connection. A guard against mistakes, not a security boundary: for a real guarantee, sign in as an ACL user limited to +@read.',
-    hidden: true,
   },
 ];
 
@@ -589,9 +587,13 @@ export interface ServerToolFlags {
   endSession: boolean;
   noun: string;
   cancelLabel: string;
+  /** The End Session button's label ("Kill Client" for Redis). */
+  endLabel: string;
+  /** The panel has a Slow Log tab (`ServerTools.slowLog`). */
+  slowLog: boolean;
 }
 
-const SQL_TOOLS = { tools: true, processes: true, endSession: true, noun: 'session', cancelLabel: 'Cancel Query' };
+const SQL_TOOLS = { tools: true, processes: true, endSession: true, noun: 'session', cancelLabel: 'Cancel Query', endLabel: 'End Session', slowLog: false };
 
 export const SERVER_TOOLS: Record<DbType, ServerToolFlags> = {
   postgres: { ...SQL_TOOLS, explainAnalyze: true, cancelQuery: true },
@@ -603,9 +605,9 @@ export const SERVER_TOOLS: Record<DbType, ServerToolFlags> = {
   // No Explain Analyze: a read-only transaction doesn't stop DDL. ALTER SYSTEM CANCEL SQL (18c and later) cancels a statement.
   oracle: { ...SQL_TOOLS, explainAnalyze: false, cancelQuery: true },
   // Operations, not sessions: Kill Op stops one ($currentOp / killOp). Explain Analyze is executionStats, reads only.
-  mongodb: { tools: true, processes: true, explainAnalyze: true, cancelQuery: true, endSession: false, noun: 'operation', cancelLabel: 'Kill Op' },
-  // Not built yet (Redis phases 4–5).
-  redis: { tools: false, processes: false, explainAnalyze: false, cancelQuery: false, endSession: false, noun: 'client', cancelLabel: 'Kill Client' },
+  mongodb: { tools: true, processes: true, explainAnalyze: true, cancelQuery: true, endSession: false, noun: 'operation', cancelLabel: 'Kill Op', endLabel: 'End Session', slowLog: false },
+  // Clients, not sessions: Kill Client disconnects one (CLIENT KILL ID); Redis can't stop a running command. No Explain.
+  redis: { tools: true, processes: true, explainAnalyze: false, cancelQuery: false, endSession: true, noun: 'client', cancelLabel: 'Cancel Query', endLabel: 'Kill Client', slowLog: true },
 };
 
 /** The one statement Explain works on in an editor's text (SQL, or MongoDB with its `use` line), or why there isn't one. */

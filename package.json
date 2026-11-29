@@ -1,7 +1,7 @@
 {
   "name": "db-deck",
   "displayName": "DB Deck",
-  "description": "Free, open-source database explorer for VS Code. Browse local and remote databases and run SQL without leaving the editor.",
+  "description": "Free, open-source database explorer for VS Code. Browse local and remote databases (SQL, MongoDB and Redis) and run queries without leaving the editor.",
   "version": "0.3.0",
   "publisher": "kyawsuthway-dev",
   "license": "MIT",
@@ -39,6 +39,9 @@
     "azure sql",
     "oracle",
     "plsql",
+    "mongodb",
+    "redis",
+    "valkey",
     "database client",
     "sql editor",
     "query",
@@ -195,7 +198,7 @@
         { "command": "dbDeck.refresh", "when": "view == dbDeck.connections && viewItem =~ /^connection/", "group": "2_manage@1" },
         { "command": "dbDeck.disconnect", "when": "view == dbDeck.connections && viewItem =~ /^connection\\.connected/", "group": "2_manage@2" },
         { "command": "dbDeck.switchDatabase", "when": "view == dbDeck.connections && viewItem =~ /^connection.*\\.server$/", "group": "2_manage@3" },
-        { "command": "dbDeck.serverPanel", "when": "view == dbDeck.connections && viewItem =~ /^connection(?!.*\\.keyvalue(\\.|$))/", "group": "2_manage@3" },
+        { "command": "dbDeck.serverPanel", "when": "view == dbDeck.connections && viewItem =~ /^connection/", "group": "2_manage@3" },
         { "command": "dbDeck.editConnection", "when": "view == dbDeck.connections && viewItem =~ /^connection(\\.connected)?(\\.server)?(\\.(document|keyvalue))?$/", "group": "2_manage@4" },
         { "command": "dbDeck.moveToFolder", "when": "view == dbDeck.connections && viewItem =~ /^connection(\\.connected)?(\\.server)?(\\.(document|keyvalue))?$/", "group": "2_manage@5" },
         { "command": "dbDeck.renameFolder", "when": "view == dbDeck.connections && viewItem == folder", "group": "2_manage@1" },
@@ -259,8 +262,8 @@
       ],
       "editor/context": [
         { "command": "dbDeck.saveQuery", "when": "(editorLangId == sql || (editorLangId == javascript || editorLangId == redis) && dbDeck.editorLinked)", "group": "1_dbDeck@1" },
-        { "command": "dbDeck.explain", "when": "(editorLangId == sql || (editorLangId == javascript || editorLangId == redis) && dbDeck.editorLinked)", "group": "1_dbDeck@3" },
-        { "command": "dbDeck.explainAnalyze", "when": "(editorLangId == sql || (editorLangId == javascript || editorLangId == redis) && dbDeck.editorLinked)", "group": "1_dbDeck@4" },
+        { "command": "dbDeck.explain", "when": "(editorLangId == sql || editorLangId == javascript && dbDeck.editorLinked)", "group": "1_dbDeck@3" },
+        { "command": "dbDeck.explainAnalyze", "when": "(editorLangId == sql || editorLangId == javascript && dbDeck.editorLinked)", "group": "1_dbDeck@4" },
         { "command": "dbDeck.runSqlFile", "when": "editorLangId == sql && resourceScheme == file", "group": "1_dbDeck@2" }
       ],
       "explorer/context": [
