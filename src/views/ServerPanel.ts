@@ -2,10 +2,10 @@ import * as vscode from 'vscode';
 import type { ConnectionManager } from '../connectionManager';
 import { errorMessage, formatDuration } from '../drivers/common';
 import { DB_KINDS, SERVER_TOOLS, typeLabel } from '../drivers';
-import type { ServerItem, ServerProcess } from '../types';
+import type { ServerItem, ServerProcess, SlowLogEntry } from '../types';
 import { FormPanel, FormTabs } from './FormPanel';
 
-export type ServerTab = 'status' | 'processes' | 'settings';
+export type ServerTab = 'status' | 'processes' | 'settings' | 'slowlog';
 
 /** Messages to the Server panel (src/webview/serverView.ts). */
 export type ServerMessage =
@@ -25,10 +25,15 @@ export type ServerMessage =
       /** What a process is called ("session", "operation") and the cancel button's label ("Cancel Query", "Kill Op"). */
       noun: string;
       cancelLabel: string;
+      /** The End Session button's label ("Kill Client" for Redis). */
+      endLabel: string;
+      /** A Slow Log tab (SERVER_TOOLS.slowLog). */
+      slowLog: boolean;
     }
   | { type: 'status'; items: ServerItem[] }
   | { type: 'settings'; items: ServerItem[] }
   | { type: 'processes'; items: ServerProcess[] }
+  | { type: 'slowlog'; items: SlowLogEntry[] }
   | { type: 'loading'; tab: ServerTab }
   | { type: 'error'; tab: ServerTab; text: string }
   /** After Cancel Query / End Session. */
@@ -37,7 +42,7 @@ export type ServerMessage =
 /** Messages from the Server panel. Untrusted: a session id must be one the extension itself listed. */
 export type ServerRequest = { type: 'ready' } | { type: 'refresh'; tab: ServerTab } | { type: 'end'; id: string; how: 'cancel' | 'terminate' };
 
-const TABS: ServerTab[] = ['status', 'processes', 'settings'];
+const TABS: ServerTab[] = ['status', 'processes', 'settings', 'slowlog'];
 
 /** Server…: one panel per connection, with the server's status, sessions and settings. */
 export class ServerPanels implements vscode.Disposable {
@@ -63,7 +68,7 @@ class ServerPanel extends FormPanel<ServerMessage> {
   /** The sessions last sent to the page: Cancel / End only act on one of these. */
   private sessions: ServerProcess[] = [];
   /** Each tab's load gets a number; an older load's answer is dropped. */
-  private readonly loads: Record<ServerTab, number> = { status: 0, processes: 0, settings: 0 };
+  private readonly loads: Record<ServerTab, number> = { status: 0, processes: 0, settings: 0, slowlog: 0 };
 
   constructor(
     extensionUri: vscode.Uri,
@@ -90,11 +95,13 @@ class ServerPanel extends FormPanel<ServerMessage> {
         canTerminate: tools.endSession,
         noun: tools.noun,
         cancelLabel: tools.cancelLabel,
+        endLabel: tools.endLabel,
+        slowLog: tools.slowLog,
       });
-      for (const tab of TABS) if (tab !== 'processes' || tools.processes) void this.load(tab);
+      for (const tab of TABS) if (offered(tab, tools)) void this.load(tab);
     } else if (msg.type === 'refresh' && TABS.includes(msg.tab as ServerTab)) {
       const tab = msg.tab as ServerTab;
-      if (tab !== 'processes' || tools.processes) await this.load(tab);
+      if (offered(tab, tools)) await this.load(tab);
     } else if (msg.type === 'end' && (msg.how === 'cancel' || msg.how === 'terminate') && typeof msg.id === 'string') {
       await this.end(msg.id, msg.how);
     }
@@ -111,6 +118,10 @@ class ServerPanel extends FormPanel<ServerMessage> {
       } else if (tab === 'settings') {
         const items = await driver.serverSettings();
         if (token === this.loads[tab]) this.post({ type: 'settings', items });
+      } else if (tab === 'slowlog') {
+        if (!driver.slowLog) throw new Error('This database has no slow log.');
+        const items = await driver.slowLog();
+        if (token === this.loads[tab]) this.post({ type: 'slowlog', items });
       } else {
         const items = await driver.listProcesses();
         if (token !== this.loads[tab]) return;
@@ -130,7 +141,7 @@ class ServerPanel extends FormPanel<ServerMessage> {
     if (how === 'cancel' && !tools.cancelQuery) return;
     if (how === 'terminate' && !tools.endSession) return;
     if (config.readOnly) {
-      this.post({ type: 'notice', text: `This connection is read-only: DB Deck doesn’t ${tools.cancelLabel.toLowerCase()} or end sessions through it.`, tone: 'error' });
+      this.post({ type: 'notice', text: `This connection is read-only: DB Deck doesn’t ${(how === 'cancel' ? tools.cancelLabel : tools.endLabel).toLowerCase()} through it.`, tone: 'error' });
       return;
     }
     const session = this.sessions.find((s) => s.id === id);
@@ -145,16 +156,23 @@ class ServerPanel extends FormPanel<ServerMessage> {
         ? tools.noun === 'session'
           ? [`Cancel the query in session ${id}?`, `${what}\n\nThe running statement stops with an error; the session stays open.${own}`, tools.cancelLabel]
           : [`${tools.cancelLabel} ${id}?`, `${what}\n\nThe ${tools.noun} stops with an error; the client stays connected.${own}`, tools.cancelLabel]
-        : [`End session ${id}?`, `${what}\n\nThe session is disconnected and its open transaction is rolled back.${own}`, 'End Session'];
+        : tools.noun === 'session'
+          ? [`End session ${id}?`, `${what}\n\nThe session is disconnected and its open transaction is rolled back.${own}`, tools.endLabel]
+          : [`${tools.endLabel} ${id}?`, `${what}\n\nThe ${tools.noun} is disconnected; a transaction it started (MULTI) is dropped. Its keys aren’t affected.${own}`, tools.endLabel];
     const choice = await vscode.window.showWarningMessage(question, { modal: true, detail }, action);
     if (choice !== action) return;
     try {
       await (await this.manager.getTools(this.connectionId)).endProcess(id, how);
-      const done = how === 'terminate' ? `Ended session ${id}.` : tools.noun === 'session' ? `Asked session ${id} to cancel its query.` : `Asked the server to stop ${tools.noun} ${id}.`;
+      const done = how === 'terminate' ? (tools.noun === 'session' ? `Ended session ${id}.` : `Disconnected ${tools.noun} ${id}.`) : tools.noun === 'session' ? `Asked session ${id} to cancel its query.` : `Asked the server to stop ${tools.noun} ${id}.`;
       this.post({ type: 'notice', text: done, tone: 'info' });
     } catch (err) {
       this.post({ type: 'notice', text: errorMessage(err), tone: 'error' });
     }
     await this.load('processes');
   }
+}
+
+/** Whether the panel shows this tab for the database (SERVER_TOOLS). */
+function offered(tab: ServerTab, tools: (typeof SERVER_TOOLS)[keyof typeof SERVER_TOOLS]): boolean {
+  return tab === 'processes' ? tools.processes : tab === 'slowlog' ? tools.slowLog : true;
 }

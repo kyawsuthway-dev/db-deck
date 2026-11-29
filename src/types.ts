@@ -244,7 +244,7 @@ export type NewKey =
   | { type: 'zset'; member: Uint8Array; score: string };
 
 /** A Redis server's driver (`DbKind.family` 'keyvalue'): reads, the command editor (`query`) and confirmed writes. */
-export interface KeyValueDriver extends DatabaseDriver {
+export interface KeyValueDriver extends DatabaseDriver, ServerTools {
   /** The connection's database index (its Database field, else 0). */
   defaultDatabase(): number;
   /** Databases with keys and the connection's own; `all`: every one (CONFIG GET databases, else 16). */
@@ -564,8 +564,22 @@ export interface ServerTools {
   serverSettings(): Promise<ServerItem[]>;
   /** Sessions (MongoDB: operations) on the server (read-only); empty where there are none (SQLite). */
   listProcesses(): Promise<ServerProcess[]>;
-  /** Cancels a session's running query (MongoDB: kills the operation), or ends the session. Only after the user confirmed. */
+  /** Cancels a session's running query (MongoDB: kills the operation), or ends the session (Redis: kills the client). Only after the user confirmed. */
   endProcess(id: string, how: 'cancel' | 'terminate'): Promise<void>;
+  /** The slow log, newest first (read-only); only where `SERVER_TOOLS.slowLog` (Redis). */
+  slowLog?(): Promise<SlowLogEntry[]>;
+}
+
+/** One slow log entry (Redis SLOWLOG GET). */
+export interface SlowLogEntry {
+  id: string;
+  /** When it ran, as ISO text in UTC. */
+  time: string;
+  /** How long it ran, in microseconds. */
+  micros: number;
+  /** The command and its arguments as redis-cli would write them (long ones shortened). */
+  command: string;
+  client: string;
 }
 
 /** A SQL database's driver (`DbKind.family` 'sql'). */

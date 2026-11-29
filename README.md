@@ -1,8 +1,8 @@
 # DB Deck
 
-A free, open-source database client for VS Code. Browse local and remote databases, edit data, design tables and run SQL without leaving the editor.
+A free, open-source database client for VS Code. Browse local and remote databases, edit data, design tables and run SQL, MongoDB queries and Redis commands without leaving the editor.
 
-**SQLite · PostgreSQL · MySQL · MariaDB · SQL Server · Azure SQL · Oracle** — no native modules, so it runs the same on Windows, macOS, Linux, WSL and remote hosts.
+**SQLite · PostgreSQL · MySQL · MariaDB · SQL Server · Azure SQL · Oracle · MongoDB · Redis** — no native modules, so it runs the same on Windows, macOS, Linux, WSL and remote hosts.
 
 > **Preview:** DB Deck is new. It's used daily, but expect rough edges; please [report what you find](https://github.com/kyawsuthway-dev/db-deck/issues).
 
@@ -16,11 +16,13 @@ A free, open-source database client for VS Code. Browse local and remote databas
 - **Connection form** — database type, name and folder; host, port, user, password, database and SSL (or the file for SQLite). Paste a connection string such as `postgres://user@host:5432/db`, a SQL Server one from the Azure portal (`Server=tcp:…;Database=…`), or an Oracle one (`host:1521/FREEPDB1`), to fill it in. **Save** tests the connection first and offers **Save Anyway** if that fails, and **Trust Server Certificate** when it failed on a self-signed certificate. Saved passwords are never shown: leave a password field empty to keep it.
 - **SQL Server and Azure SQL** — a user and password, or for Azure SQL **Microsoft Entra ID** through the Microsoft account you're signed in to in VS Code, or Azure's default credentials (Azure CLI, environment, managed identity). Named instances (`SQLEXPRESS`) through the **Instance** field. Encrypted by default.
 - **Oracle** — Oracle Database 12.1 or newer, by service name or SID, with **Connect as** for SYSDBA and the other administrative privileges, and TCPS encryption. Nothing to install: DB Deck uses node-oracledb's Thin mode, so no Oracle Client is needed.
-- **SSH tunnel** — reach PostgreSQL, MySQL, SQL Server or Oracle through an SSH host, with a password or a private key file. The first time, DB Deck shows the host key's fingerprint and asks you to trust it, then warns if it changes.
-- **Read-only connections** — the database session is read-only and editing is off (SQL Server and Oracle have no read-only session that stops every write, so DB Deck checks each statement and runs only reading ones). The connection shows a 🔒.
+- **MongoDB** — host and port or a `mongodb://` / `mongodb+srv://` string, user, password and **Auth database**, TLS, and connection **Options** (from a list DB Deck knows). Paste a connection string to fill the form.
+- **Redis** (and Valkey or KeyDB) — host and port, an optional ACL user, password, **Database index** and TLS; paste a `redis://` / `rediss://` URL. Single servers and replicas; Redis Cluster and Sentinel aren't supported yet.
+- **SSH tunnel** — reach PostgreSQL, MySQL, SQL Server, Oracle, MongoDB or Redis through an SSH host, with a password or a private key file. The first time, DB Deck shows the host key's fingerprint and asks you to trust it, then warns if it changes.
+- **Read-only connections** — the database session is read-only and editing is off (SQL Server, Oracle, MongoDB and Redis have no read-only session that stops every write, so DB Deck checks each statement or command and runs only reading ones). The connection shows a 🔒.
 - **This workspace only** — set **Available in** to **This workspace** to keep a connection with the current folder, stored privately in VS Code (never in your project files).
-- **Connections from `.env`** — DB Deck reads the `.env` at the root of each workspace folder and shows its database with no setup: Laravel's `DB_CONNECTION` (including `sqlsrv`, and `oracle` from laravel-oci8 with `DB_SERVICE_NAME`), `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` (and `DB_URL`), and `DATABASE_URL` (`postgres://`, `mysql://`, `mariadb://`, `sqlserver://`, `oracle://`, or SQLite as `file:./dev.db` / `sqlite:///path`). They follow the file live. Right-click for **Open Source File**, **Save as Connection…** or **Toggle Read-only**.
-- **Docker projects** (such as Laravel Sail) — when `DB_HOST` is a service in the project's `compose.yaml` / `docker-compose.yml`, DB Deck connects to the port Docker publishes on your machine. Database services that only the compose file describes (a `postgres`, `mysql`, `mariadb`, `mcr.microsoft.com/mssql/server` or `gvenzl/oracle-free` / `-xe` image, or a variant such as `pgvector`, with a published port) show up too, with credentials from the service's `environment`.
+- **Connections from `.env`** — DB Deck reads the `.env` at the root of each workspace folder and shows its database with no setup: Laravel's `DB_CONNECTION` (including `sqlsrv`, and `oracle` from laravel-oci8 with `DB_SERVICE_NAME`), `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` (and `DB_URL`), and `DATABASE_URL` (`postgres://`, `mysql://`, `mariadb://`, `sqlserver://`, `oracle://`, `mongodb://`, or SQLite as `file:./dev.db` / `sqlite:///path`), `MONGODB_URI` (and Laravel's `mongodb` connection), and `REDIS_URL` (and Laravel's `REDIS_*`, when the app's cache, session, queue or broadcasting uses Redis). They follow the file live. Right-click for **Open Source File**, **Save as Connection…** or **Toggle Read-only**.
+- **Docker projects** (such as Laravel Sail) — when `DB_HOST` is a service in the project's `compose.yaml` / `docker-compose.yml`, DB Deck connects to the port Docker publishes on your machine. Database services that only the compose file describes (a `postgres`, `mysql`, `mariadb`, `mcr.microsoft.com/mssql/server`, `gvenzl/oracle-free` / `-xe`, `mongo`, `redis` or `valkey/valkey` image, or a variant such as `pgvector`, with a published port) show up too, with credentials from the service's `environment`.
 
 ### Browsing
 
@@ -73,7 +75,23 @@ A free, open-source database client for VS Code. Browse local and remote databas
 - **Compare Structure…** — compare a schema's tables with another schema of the same database type (another server, database or schema). Tick the changes to sync (drops start unticked), pair renamed columns so data is kept, see the SQL, then **Open in Editor** or **Apply** on the target after a re-check.
 - **Generate Mock Data…** — a generator per column, picked from its name and type (names, emails, addresses, UUIDs, numbers and dates in a range, enum and `CHECK … IN` values…). Foreign keys use existing parent rows, unique columns stay unique, and a seed makes rows repeatable. The preview shows the first rows exactly as they'll be inserted; up to 10,000 rows in one transaction.
 - **Explain** — right-click in a SQL editor, or **Explain** above a statement: the plan as a tree with cost bars, row estimates and hints, without running it. **Explain Analyze** (PostgreSQL, MySQL 8; SQL Server and Oracle show the estimated plan only) measures real times for reading statements only, in a read-only transaction that is rolled back.
-- **Server…** — status (version, uptime, size, connections, cache hit ratio…), processes with **Cancel Query** / **End Session** (each asks first; off on read-only connections; SQL Server has End Session only) and searchable server settings.
+- **Server…** — status (version, uptime, size, connections, cache hit ratio…), processes with **Cancel Query** / **End Session** (each asks first; off on read-only connections; SQL Server has End Session only) and searchable server settings. MongoDB and Redis have their own (above).
+
+### MongoDB
+
+- **Tree** — databases (`admin`, `config` and `local` last, read-only) → **Collections** and **Views** → each collection's **Indexes**.
+- **Documents** — click a collection to see 100 documents per page, one column per top-level field, values in mongosh notation (`ObjectId('…')`, `ISODate('…')`, `Long('…')`, `Decimal128('…')`) and never rounded. Type a **Filter** such as `{ status: 'paid', total: { $gt: 100 } }` (field names and operators are suggested; it's read, never run as JavaScript), sort by a column, **Count**, hide columns, copy and export (JSON as Extended JSON).
+- **Edit documents** — **Open Document** (right-click a row) opens it in an editor tab; **Ctrl+S** shows a confirmation in the Results panel, and **Apply** replaces the document only if it's still exactly as it was read. **Insert Document…** and **Delete Rows** work the same way; several changes run in one transaction on a replica set.
+- **Query editor** — **New Query** on a database opens an editor for mongosh-style statements: `db.orders.find({ … }).sort({ … }).limit(10)`, `aggregate`, `countDocuments`, `distinct`, `insertOne` / `insertMany`, `updateOne` / `updateMany`, `replaceOne`, `deleteOne` / `deleteMany`, `createIndex`, `runCommand`, `use`, `show dbs` / `show collections`. DB Deck reads each statement itself and never runs it as JavaScript. **▶ Run** and **Explain** above each statement, completion for collections, methods, operators and fields, Query History and Saved Queries (`.js`).
+- **Explain** a find or aggregate as a plan tree (**Explain Analyze** for statements that read), and **Server…** for status, parameters and running operations with **Kill Op**.
+
+### Redis
+
+- **Tree** — databases with their key counts (**Show All Databases** for the empty ones) → keys grouped into folders by `:` (setting `dbDeck.redis.keySeparator`), each with its type and TTL. Keys are read with `SCAN`, 1,000 at a time with **Load More…**, never with `KEYS`; **Filter Keys…** takes a pattern such as `app:user:*`.
+- **Values** — click a key to see it by type: string, hash, list, set, sorted set, stream or RedisJSON, with its size, TTL and memory. Text shows as text and binary as `0x…` hex; big keys show their first 10,000 elements.
+- **Edit values** — strings, hashes, lists, sets and sorted sets are edited in the grid (edit a value or score, **Add Row**, **Delete Rows**); **Save…** shows the commands, and **Apply** writes them in one transaction only if every value you changed is still as it was read. A string keeps its TTL. Right-click a key for **Set TTL…**, **Rename Key…** (never replaces another key) and **Delete Key…**, or a database for **New Key…**.
+- **Command editor** — **New Query** on the connection's database: one command per line, quoted as `redis-cli` does, with **▶ Run**, **Run All**, Query History and Saved Queries (`.redis`). `FLUSHDB`, `FLUSHALL`, `KEYS`, `CONFIG SET`, `SHUTDOWN` and other commands that need care ask first.
+- **Server…** — status from `INFO` (which server and version, memory, clients, keys, persistence, replication), settings (passwords never shown), connected clients with **Kill Client**, and the **Slow Log**.
 
 ## Getting started
 
@@ -95,6 +113,9 @@ A free, open-source database client for VS Code. Browse local and remote databas
 | Find Object… | Connections view toolbar, Command Palette |
 | Edit Connection… / Move to Folder… / Switch Database… / Server… / Remove Connection | Right-click a connection |
 | Design Table… / Import CSV… / Generate Mock Data… / Dump to SQL File… / Show DDL / Generate SQL | Right-click a table |
+| Insert Document… | Right-click a MongoDB collection |
+| Set TTL… / Rename Key… / Delete Key… | Right-click a Redis key |
+| New Key… / Filter Keys… | Right-click a Redis database |
 | ER Diagram / Compare Structure… / New Table… | Right-click a connection or schema |
 
 All commands are in the Command Palette under **DB Deck**.
@@ -105,13 +126,14 @@ All commands are in the Command Palette under **DB Deck**.
 | --- | --- | --- |
 | `dbDeck.history.enabled` | `true` | Record queries run from SQL editors in the Query History view (per workspace, the 1,000 newest). Turning it off stops recording; **Clear Query History** removes what's there. |
 | `dbDeck.query.timeoutSeconds` | `0` | Cancel a statement that runs longer than this many seconds, in SQL editors and table views. `0` turns it off. |
+| `dbDeck.redis.keySeparator` | `":"` | Groups Redis keys into folders in the Connections tree by this separator. Empty shows every key on one level. |
 | `dbDeck.envFiles` | `[".env"]` | Files at the root of each workspace folder read for database connections, for example `[".env", ".env.local"]`. An empty list turns this off. |
 
 ## Privacy and security
 
 - **No telemetry.** DB Deck only talks to the databases (and SSH hosts) you configure, and, for an Azure SQL connection set to Microsoft Entra ID sign-in, Microsoft's sign-in service to get its token (through VS Code's Microsoft account or Azure's credentials). DB Deck doesn't store that token.
 - **Passwords** — database passwords, SSH passwords and key passphrases are stored only in VS Code's SecretStorage (your OS keychain), never in settings files. `.env` and compose passwords are read when connecting and kept only in memory. Private key files are read when connecting and never copied.
-- **Writes happen only when you ask.** Browsing, previews and metadata only read. DB Deck writes when you run SQL that does, or when you confirm in a form: **Apply** for table edits and designs, **Run** for a SQL file, **Import**, **Insert** for mock data, **Create Table**, **Apply** in Compare Structure, or after typing a table's name for Truncate and Drop. Read-only connections refuse all of these.
+- **Writes happen only when you ask.** Browsing, previews and metadata only read. DB Deck writes when you run SQL that does, or when you confirm in a form: **Apply** for table edits and designs, **Run** for a SQL file, **Import**, **Insert** for mock data, **Create Table**, **Apply** in Compare Structure, or after typing a table's name for Truncate and Drop; MongoDB document edits and Redis value edits after **Apply** in the Results panel, and Redis key actions after their last step (Delete Key… asks first). Redis commands that need care (`FLUSHDB`, `FLUSHALL`, `KEYS`…) ask before anything is sent. Read-only connections refuse all of these.
 - **Query history** stores the SQL you run exactly as typed, in VS Code's local workspace storage, so it can include values you typed. It never leaves your machine; turn it off with `dbDeck.history.enabled`.
 - **Read-only** is a guard against mistakes, not a security boundary (see below). For a real guarantee, connect as a database user that can't write.
 
@@ -167,6 +189,23 @@ All commands are in the Command Palette under **DB Deck**.
 - **Compare Structure** compares tables only (columns, primary keys, indexes, foreign keys, checks, comments), not views, functions, triggers, table options or data. Server-generated index, foreign key and check names count as the same when the definitions match. Type spellings must match exactly (`int(11)` and `int` differ). Generated columns, expression or partial indexes and triggers aren't compared.
 - **Generate Mock Data** fills one table at a time (add parent rows first), in English only. Binary, array and spatial columns aren't generated, and CHECK constraints other than simple `IN` lists aren't evaluated. Foreign keys pick from the first 10,000 parent rows; unique columns are checked against the first 100,000 existing values.
 - **Explain Analyze** runs on its own connection, so temporary tables and `SET` from your editor's session aren't there. It isn't available for SQLite or MariaDB, and older MySQL / MariaDB show the tabular EXPLAIN as a flat list. Cancel Query and End Session need the database's permission (PostgreSQL: your own sessions or `pg_signal_backend`; MySQL: your own or `CONNECTION_ADMIN`; SQL Server: `ALTER ANY CONNECTION` to end other sessions; Oracle: `ALTER SYSTEM`). SQL Server can't cancel another session's query, only end the session; Oracle's Cancel Query needs Oracle 18c or newer. Oracle's Explain runs on its own connection, so `ALTER SESSION` settings from your editor aren't there. Some SQL Server status values and the processes' running statements need `VIEW SERVER STATE` (Azure SQL: `VIEW DATABASE STATE`), and Oracle's need `SELECT_CATALOG_ROLE`; without it they show "n/a" with the reason.
+
+### MongoDB
+
+- The query editor understands a set of mongosh statements, not JavaScript: no variables, loops, `forEach` or functions. `$where`, `$function` and `$accumulator` are refused, and `mapReduce` / `eval` aren't supported. A statement runs on the database of the last `use` line above it.
+- DB Deck uses the MongoDB Node.js driver without its optional add-ons, so Kerberos, AWS IAM and GCP sign-in, snappy / zstd compression (zlib works), client-side field-level encryption and SOCKS proxies aren't available. SCRAM, X.509 and LDAP (PLAIN) sign-in work.
+- Through an **SSH tunnel** DB Deck connects to one server directly (`mongodb+srv://` and replica-set discovery don't go through SSH), and the TLS certificate is checked without matching its host name.
+- **Editing** replaces whole documents. Documents with numeric field names, or with values whose mongosh text doesn't write back the same (`Code`, `DBRef`, `Symbol`, `undefined`), are read-only, and so are views and system collections. Without a replica set, several changes run one by one and stop at the first conflict (the ones before it stay saved).
+- **Read-only** MongoDB connections run only statements that read (`$out` and `$merge` count as writes). This is DB Deck's own check, not a security boundary: for a real guarantee, sign in as a user with the `read` role.
+- Kill Op and some status values need the `clusterMonitor` role (without it they show "n/a"); a user without `inprog` sees only their own operations.
+
+### Redis
+
+- Single servers and replicas only: Redis Cluster and Sentinel connections are refused. Pub/Sub, `MONITOR` and blocking commands (`BLPOP`, `XREAD BLOCK`…) aren't available in the command editor, and `SELECT` is refused there: a connection's commands run on its **Database index**.
+- **Cancel** and the timeout stop waiting at once and drop the editor's connection, but Redis finishes the command it's running.
+- **Editing:** streams and RedisJSON values are read-only (use the command editor), and so are values shown as hex or shortened (over 1 MB). A field or member name can't be edited in place: delete the row and add a new one. List rows are edited by index, so a list that changed since it was read conflicts. Keeping a string's TTL needs Redis 6.0 or newer. Big keys show and edit only their first 10,000 elements.
+- **Read-only** Redis connections run only commands Redis marks as reading (plus `INFO`, `CONFIG GET` and the RedisJSON reads); `EVAL` is refused, `EVAL_RO` allowed. This is DB Deck's own check, not a security boundary: for a real guarantee, sign in as an ACL user limited to `+@read`.
+- The Server panel's settings need `CONFIG GET`, the clients list `CLIENT LIST`, Kill Client `CLIENT KILL` and the slow log `SLOWLOG`; managed services often refuse some of them, and the panel says so. Only Redis 8 is tested; Valkey and KeyDB use the same protocol.
 
 ## Contributing
 

@@ -7,6 +7,18 @@
 - **Cancel a running query:** **Cancel** in the Results panel while a query runs or a table page loads, or **DB Deck: Cancel Running Query**. The database stops the statement (PostgreSQL, MySQL / MariaDB, SQL Server, Oracle; SQLite between statements), it shows *Cancelled.*, and nothing after it runs. A statement that finished before the cancel reached it keeps its result, with a note.
 - **Query timeout:** `dbDeck.query.timeoutSeconds` cancels statements that run longer, in SQL editors and table views (off by default).
 - Queries and table pages on the same connection now run one at a time; a second one shows that it's waiting for the first.
+- **MongoDB**: browsing, documents, editing, a query editor, Explain and the Server panel.
+  - Connect by host or a `mongodb://` / `mongodb+srv://` string, with **Auth database**, TLS, connection **Options** and SSH tunnels. `MONGODB_URI`, `DATABASE_URL`, Laravel's `mongodb` connection and Docker Compose `mongo` images are found automatically.
+  - The tree shows databases → **Collections** and **Views** → **Indexes**. A collection opens 100 documents a page, with a **Filter** in mongosh syntax, sort, **Count**, copy and export. Values are exact: `Long`, `Decimal128`, dates and ObjectIds are never rounded or converted.
+  - **Open Document**, **Insert Document…** and **Delete Rows** write only after **Apply** in the Results panel, and only if each document is still exactly as it was read.
+  - **New Query** on a database opens a mongosh-style editor (`find`, `aggregate`, `insertOne`, `updateMany`, `runCommand`, `use`, `show collections`…), read by DB Deck and never run as JavaScript, with **▶ Run**, **Explain**, completion, history and saved queries.
+  - **Explain** / **Explain Analyze** show the plan as a tree. **Server…** shows status, parameters and running operations, with **Kill Op**.
+- **Redis** (and Valkey or KeyDB): browsing keys, every value type, editing, a command editor and the Server panel.
+  - Connect by host with an optional ACL user, **Database index**, TLS and SSH tunnels, or paste a `redis://` / `rediss://` URL. `REDIS_URL`, Laravel's `REDIS_*` (when the app uses Redis) and Docker Compose `redis` / `valkey` images are found automatically.
+  - The tree shows databases with key counts → keys in folders by `:`, read with `SCAN` (**Load More…**, **Filter Keys…**). A key shows its value by type, with its size, TTL and memory; binary values as hex.
+  - Strings, hashes, lists, sets and sorted sets are edited in the grid; **Apply** writes everything in one transaction, only if every changed value is still as it was read. **Set TTL…**, **Rename Key…**, **Delete Key…** and **New Key…** in the tree.
+  - **New Query** opens a command editor (one command per line, `redis-cli` quoting). Commands such as `FLUSHDB`, `FLUSHALL` and `KEYS` ask first; read-only connections run only commands that read.
+  - **Server…** shows `INFO` status, settings (passwords hidden), clients with **Kill Client**, and the **Slow Log**.
 
 ## 0.3.0 — 2026-11-29
 

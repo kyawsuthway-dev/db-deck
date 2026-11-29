@@ -1,6 +1,6 @@
 // The Server panel, in a webview: status cards, the sessions with Cancel Query / End Session, and settings
 // with a filter. Built from the shared form kit and tabs. Everything shown is database text: textContent only.
-import type { ServerItem, ServerProcess } from '../types';
+import type { ServerItem, ServerProcess, SlowLogEntry } from '../types';
 import type { ServerMessage, ServerRequest, ServerTab } from '../views/ServerPanel';
 import { icon } from './icons';
 import { button, el, header, inputControl, logo, note, switchRow, tabs as kitTabs, vscodeApi } from './forms/kit';
@@ -42,6 +42,10 @@ window.addEventListener('message', (event: MessageEvent<ServerMessage>) => {
       ui.busy('processes', false);
       ui.showProcesses(msg.items);
       break;
+    case 'slowlog':
+      ui.busy('slowlog', false);
+      ui.showSlowLog(msg.items);
+      break;
     case 'notice':
       ui.notice.replaceChildren(note(msg.tone === 'error' ? 'alert' : 'checkCircle', msg.text, msg.tone));
       break;
@@ -56,12 +60,14 @@ function build(init: Init) {
     { id: 'status', label: 'Status', icon: 'info' },
     { id: 'processes', label: 'Processes', icon: 'rows' },
     { id: 'settings', label: 'Settings', icon: 'structure' },
+    { id: 'slowlog', label: 'Slow Log', icon: 'table' },
   ]);
   tabs.setHidden('processes', !init.processes);
+  tabs.setHidden('slowlog', !init.slowLog);
   const bodies = {} as Record<ServerTab, HTMLElement>;
   const refreshers = {} as Record<ServerTab, HTMLButtonElement>;
   const toolbars = {} as Record<ServerTab, HTMLElement>;
-  for (const tab of ['status', 'processes', 'settings'] as ServerTab[]) {
+  for (const tab of ['status', 'processes', 'settings', 'slowlog'] as ServerTab[]) {
     const toolbar = el('div', 'tab-toolbar server-toolbar');
     const refresh = button('Refresh', 'spinner', () => vscode.postMessage({ type: 'refresh', tab }));
     toolbar.append(refresh);
@@ -87,7 +93,8 @@ function build(init: Init) {
   const notice = el('div', 'server-notice');
   tabs.panels.processes.insertBefore(notice, bodies.processes);
   if (!init.canEnd && init.processes) {
-    tabs.panels.processes.insertBefore(note('lock', `${init.canTerminate ? `${init.cancelLabel} and End Session are` : `${init.cancelLabel} is`} off: this connection is read-only.`), bodies.processes);
+    const off = [init.canCancel ? init.cancelLabel : '', init.canTerminate ? init.endLabel : ''].filter(Boolean);
+    tabs.panels.processes.insertBefore(note('lock', `${off.join(' and ')} ${off.length > 1 ? 'are' : 'is'} off: this connection is read-only.`), bodies.processes);
   }
 
   // Settings: filter by name, value or description, as you type.
@@ -107,7 +114,7 @@ function build(init: Init) {
   };
   filter.input.addEventListener('input', paintSettings);
 
-  page.append(tabs.list, tabs.panels.status, tabs.panels.processes, tabs.panels.settings);
+  page.append(tabs.list, tabs.panels.status, tabs.panels.processes, tabs.panels.settings, tabs.panels.slowlog);
   root.replaceChildren(page);
 
   return {
@@ -126,6 +133,15 @@ function build(init: Init) {
       tabs.counts.processes.textContent = String(items.length);
       tabs.counts.processes.hidden = false;
       bodies.processes.replaceChildren(items.length ? processTable(items, init) : note('info', `No ${init.noun}s.`));
+    },
+    showSlowLog(items: SlowLogEntry[]) {
+      tabs.counts.slowlog.textContent = String(items.length);
+      tabs.counts.slowlog.hidden = false;
+      bodies.slowlog.replaceChildren(
+        items.length
+          ? table(['Id', 'When', 'Took', 'Command', 'Client'], items.map((e) => [e.id, e.time, micros(e.micros), e.command, e.client]), 'slowlog-table')
+          : note('info', 'The slow log is empty.'),
+      );
     },
   };
 }
@@ -184,7 +200,7 @@ function processTable(items: ServerProcess[], init: Init): HTMLElement {
     cancel.type = 'button';
     cancel.disabled = !p.query;
     cancel.addEventListener('click', () => vscode.postMessage({ type: 'end', id: p.id, how: 'cancel' }));
-    const end = el('button', 'link-button danger-link', 'End Session');
+    const end = el('button', 'link-button danger-link', init.endLabel);
     end.type = 'button';
     end.addEventListener('click', () => vscode.postMessage({ type: 'end', id: p.id, how: 'terminate' }));
     // SQL Server can't cancel another session's statement, only end the session (SERVER_TOOLS.cancelQuery).
@@ -194,6 +210,13 @@ function processTable(items: ServerProcess[], init: Init): HTMLElement {
     tr.append(actions);
   });
   return wrap;
+}
+
+/** A slow log duration: µs under a millisecond, else ms or s. */
+function micros(n: number): string {
+  if (n < 1000) return `${n} µs`;
+  if (n < 1_000_000) return `${(n / 1000).toFixed(1)} ms`;
+  return `${(n / 1_000_000).toFixed(2)} s`;
 }
 
 /** Same wording as the extension's formatDuration (forms don't import extension code at runtime). */

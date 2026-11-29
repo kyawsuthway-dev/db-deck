@@ -4,7 +4,7 @@ Instructions for coding agents (Claude Code, Codex, Cursor, Copilot, …) workin
 
 ## What this is
 
-A free, open-source (MIT) VS Code extension for browsing SQLite, PostgreSQL, MySQL, MariaDB, SQL Server / Azure SQL and Oracle databases and running SQL inside VS Code. TypeScript (strict), bundled with esbuild. Drivers: `sql.js` (WebAssembly), `pg`, `mysql2`, `tedious`, `oracledb` (Thin mode). The results grid is a plain TypeScript webview.
+A free, open-source (MIT) VS Code extension for browsing SQLite, PostgreSQL, MySQL, MariaDB, SQL Server / Azure SQL, Oracle, MongoDB and Redis databases and running SQL (MongoDB queries, Redis commands) inside VS Code. TypeScript (strict), bundled with esbuild. Drivers: `sql.js` (WebAssembly), `pg`, `mysql2`, `tedious`, `oracledb` (Thin mode), `mongodb`, `ioredis`. The results grid is a plain TypeScript webview.
 
 ## Read first
 

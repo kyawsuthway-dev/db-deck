@@ -3,8 +3,8 @@ import type * as redisLibType from './redisLib';
 import { cliArg, keyCommands, KeyConflict } from '../keyvalue/changes';
 import { commandName, CommandSyntaxError, parseCommandLine, readingCommand, refusedCommand, splitCommandRanges } from '../keyvalue/commandLine';
 import { localForward, type LocalForward } from '../ssh/localForward';
-import type { Cell, ConnectionConfig, KeyChange, KeyContent, KeyDatabase, KeyEntry, KeyValueDriver, NewKey, RunOptions, StatementResult, StreamOpener } from '../types';
-import { errorMessage, MAX_ROWS, runEach } from './common';
+import type { Cell, ConnectionConfig, ExplainResult, KeyChange, KeyContent, KeyDatabase, KeyEntry, KeyValueDriver, NewKey, RunOptions, ServerItem, ServerProcess, SlowLogEntry, StatementResult, StreamOpener } from '../types';
+import { errorMessage, formatDuration, MAX_ROWS, runEach } from './common';
 import { bytesText, cellOf, keyText, MAX_VALUE_BYTES, replyGrid, streamGrid, type StreamEntry } from './redisValues';
 
 type RedisLib = typeof redisLibType;
@@ -372,6 +372,155 @@ export class RedisDriver implements KeyValueDriver {
     }
   }
 
+  // --- Server panel (phase 5b, decisions K9–K12). Read through the connection's own browse client, so a long
+  // command in the editor doesn't hold the panel up.
+
+  async explain(): Promise<ExplainResult> {
+    throw new Error('Redis has no query plans to explain.');
+  }
+
+  /** INFO, as cards: which server (Redis, Valkey, KeyDB), uptime, clients, memory, keys, persistence, replication. */
+  async serverStatus(): Promise<ServerItem[]> {
+    const client = await this.browseClient(this.defaultDatabase());
+    let text: string;
+    try {
+      text = String(await client.call('INFO'));
+    } catch (err) {
+      const why = noPermission(err) ? 'Needs INFO (+info)' : errorMessage(err);
+      return ['Server', 'Uptime', 'Clients', 'Memory', 'Keys', 'Persistence', 'Replication'].map((label) => ({ label, value: 'n/a', detail: why }));
+    }
+    const info = parseInfo(text);
+    const n = (k: string) => Number(info.get(k) ?? 0).toLocaleString('en-US');
+    const items: ServerItem[] = [];
+    items.push({ label: 'Server', value: serverName(info), detail: [info.get('redis_mode') && `${info.get('redis_mode')} mode`, info.get('os')].filter(Boolean).join(' · ') || undefined });
+    if (info.has('uptime_in_seconds')) items.push({ label: 'Uptime', value: formatDuration(Number(info.get('uptime_in_seconds'))) });
+    if (info.has('connected_clients')) items.push({ label: 'Clients', value: `${n('connected_clients')} connected`, detail: `${n('blocked_clients')} blocked` });
+    if (info.has('used_memory')) {
+      const max = Number(info.get('maxmemory') ?? 0);
+      items.push({
+        label: 'Memory',
+        value: `${info.get('used_memory_human') ?? `${n('used_memory')} B`} used`,
+        detail: [`peak ${info.get('used_memory_peak_human') ?? '?'}`, max ? `limit ${info.get('maxmemory_human') ?? max} (${info.get('maxmemory_policy') ?? ''})` : 'no limit'].join(' · '),
+      });
+    }
+    const dbs = [...info].filter(([k]) => /^db\d+$/.test(k));
+    const keys = dbs.reduce((sum, [, v]) => sum + Number(/keys=(\d+)/.exec(v)?.[1] ?? 0), 0);
+    items.push({ label: 'Keys', value: keys.toLocaleString('en-US'), detail: dbs.map(([k, v]) => `${k}: ${/keys=(\d+)/.exec(v)?.[1] ?? 0}`).join(', ') || 'no keys' });
+    if (info.has('total_commands_processed')) {
+      const hits = Number(info.get('keyspace_hits') ?? 0);
+      const misses = Number(info.get('keyspace_misses') ?? 0);
+      items.push({
+        label: 'Commands',
+        value: n('total_commands_processed'),
+        detail: [`${n('instantaneous_ops_per_sec')} per second now`, hits + misses ? `hit rate ${((hits / (hits + misses)) * 100).toFixed(1)}%` : ''].filter(Boolean).join(' · '),
+      });
+    }
+    if (info.has('aof_enabled') || info.has('rdb_last_save_time')) {
+      const aof = info.get('aof_enabled') === '1';
+      const saved = Number(info.get('rdb_last_save_time') ?? 0);
+      items.push({
+        label: 'Persistence',
+        value: aof ? 'AOF on' : 'RDB snapshots only',
+        detail: [saved ? `last snapshot ${new Date(saved * 1000).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC')}` : '', `${n('rdb_changes_since_last_save')} changes since`].filter(Boolean).join(' · '),
+      });
+    }
+    if (info.has('role')) {
+      const role = info.get('role')!;
+      items.push({
+        label: 'Replication',
+        value: role === 'master' ? 'Primary' : role === 'slave' ? 'Replica' : role,
+        detail: role === 'master' ? `${n('connected_slaves')} replica${info.get('connected_slaves') === '1' ? '' : 's'}` : [info.get('master_host') && `of ${info.get('master_host')}:${info.get('master_port')}`, info.get('master_link_status') && `link ${info.get('master_link_status')}`].filter(Boolean).join(' · ') || undefined,
+      });
+    }
+    return items;
+  }
+
+  /** CONFIG GET *, sorted by name; passwords are never shown (core rule 2). */
+  async serverSettings(): Promise<ServerItem[]> {
+    const client = await this.browseClient(this.defaultDatabase());
+    let reply: unknown;
+    try {
+      reply = await client.callBuffer('CONFIG', 'GET', '*');
+    } catch (err) {
+      if (noPermission(err) || /unknown command|unknown subcommand/i.test(errorMessage(err))) {
+        throw new Error('Reading the settings needs CONFIG GET (+config|get). Managed services often don’t allow it.');
+      }
+      throw err;
+    }
+    const items: ServerItem[] = [];
+    const pairs = Array.isArray(reply) ? reply : [];
+    for (let i = 0; i + 1 < pairs.length; i += 2) {
+      const label = keyText(pairs[i] as Uint8Array);
+      const value = bytesText(pairs[i + 1] as Uint8Array).text;
+      items.push({ label, value: secretSetting(label) && value !== '' ? '(hidden)' : value });
+    }
+    return items.sort((a, b) => a.label.localeCompare(b.label));
+  }
+
+  /** CLIENT LIST (everyone's; a login without it sees its own client through CLIENT INFO). */
+  async listProcesses(): Promise<ServerProcess[]> {
+    const client = await this.browseClient(this.defaultDatabase());
+    let text: string;
+    try {
+      text = String(await client.call('CLIENT', 'LIST'));
+    } catch (err) {
+      if (!noPermission(err)) throw err;
+      text = String(await client.call('CLIENT', 'INFO'));
+    }
+    return text
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const f = clientFields(line);
+        const idle = Number(f.get('idle') ?? 0);
+        const age = Number(f.get('age') ?? 0);
+        return {
+          id: f.get('id') ?? '',
+          user: f.get('user') ?? '',
+          database: f.has('db') ? `db${f.get('db')}` : '',
+          client: [f.get('name'), f.get('addr'), f.get('lib-name')].filter(Boolean).join(' · '),
+          state: [f.get('flags') && f.get('flags') !== 'N' ? `flags ${f.get('flags')}` : '', `idle ${formatDuration(idle)}`, `connected ${formatDuration(age)}`].filter(Boolean).join(', '),
+          query: f.get('cmd') && f.get('cmd') !== 'NULL' ? `last: ${f.get('cmd')}` : '',
+          own: f.get('name') === 'DB-Deck',
+        };
+      })
+      .filter((p) => p.id);
+  }
+
+  /** Kill Client: CLIENT KILL ID. Redis can't stop a running command, so there's no Cancel Query. */
+  async endProcess(id: string, how: 'cancel' | 'terminate'): Promise<void> {
+    if (how !== 'terminate') throw new Error('Redis can’t stop a running command; Kill Client disconnects the client.');
+    if (!/^\d+$/.test(id)) throw new Error('That isn’t a client id.');
+    this.refuseReadOnly();
+    const client = await this.browseClient(this.defaultDatabase());
+    const killed = await client.call('CLIENT', 'KILL', 'ID', id);
+    if (!Number(killed)) throw new Error(`Client ${id} has already disconnected.`);
+  }
+
+  /** SLOWLOG GET 128, newest first. */
+  async slowLog(): Promise<SlowLogEntry[]> {
+    const client = await this.browseClient(this.defaultDatabase());
+    let reply: unknown;
+    try {
+      reply = await client.callBuffer('SLOWLOG', 'GET', '128');
+    } catch (err) {
+      if (noPermission(err)) throw new Error('Reading the slow log needs SLOWLOG (+slowlog). Managed services often don’t allow it.');
+      throw err;
+    }
+    return (Array.isArray(reply) ? reply : []).map((entry: unknown[]) => {
+      const [id, at, micros, args, addr, name] = entry;
+      const words = Array.isArray(args) ? (args as Uint8Array[]).map((a) => cliArg(a)) : [];
+      return {
+        id: String(id),
+        time: new Date(Number(at) * 1000).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC'),
+        micros: Number(micros),
+        command: words.join(' '),
+        client: [name instanceof Uint8Array ? keyText(name) : '', addr instanceof Uint8Array ? keyText(addr) : ''].filter(Boolean).join(' · '),
+      };
+    });
+  }
+
   /** Writes are checked here too, not only by hiding the menus and grid controls (core rule 4). */
   private refuseReadOnly(): void {
     if (this.config.readOnly) throw new Error('This connection is read-only, so DB Deck doesn’t change its keys.');
@@ -461,6 +610,46 @@ export class RedisDriver implements KeyValueDriver {
     }
     return client;
   }
+}
+
+/** CONFIG GET values that are passwords or secrets: never shown (core rule 2). */
+const SECRET_SETTING = /^(requirepass|masterauth)$|pass(word)?$|secret/i;
+
+export function secretSetting(name: string): boolean {
+  return SECRET_SETTING.test(name);
+}
+
+function noPermission(err: unknown): boolean {
+  return /NOPERM|no permissions/i.test(errorMessage(err));
+}
+
+/** INFO text → field → value (`# Section` lines and blanks skipped). */
+export function parseInfo(text: string): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const line of text.split(/\r?\n/)) {
+    if (!line || line.startsWith('#')) continue;
+    const at = line.indexOf(':');
+    if (at > 0) map.set(line.slice(0, at), line.slice(at + 1));
+  }
+  return map;
+}
+
+/** Which server INFO describes (decision K12): Valkey says so, KeyDB has its own fields, otherwise Redis. */
+export function serverName(info: Map<string, string>): string {
+  const valkey = info.get('valkey_version');
+  if (info.get('server_name') === 'valkey' || valkey) return `Valkey ${valkey ?? info.get('redis_version') ?? ''}`.trim();
+  if ([...info.keys()].some((k) => /keydb|mvcc/i.test(k)) || /keydb/i.test(info.get('executable') ?? '')) return `KeyDB ${info.get('redis_version') ?? ''}`.trim();
+  return `Redis ${info.get('redis_version') ?? ''}`.trim();
+}
+
+/** One CLIENT LIST line (`id=3 addr=… name=…`) → field → value. Values have no spaces except `cmd`'s last field. */
+export function clientFields(line: string): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const part of line.split(' ')) {
+    const at = part.indexOf('=');
+    if (at > 0) map.set(part.slice(0, at), part.slice(at + 1));
+  }
+  return map;
 }
 
 const GONE = 'The key doesn’t exist any more. Refresh the tree to see the keys as they are now.';
