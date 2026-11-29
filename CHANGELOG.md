@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.0 — 2026-11-29
+
 ### Added
 
 - **Cancel a running query:** **Cancel** in the Results panel while a query runs or a table page loads, or **DB Deck: Cancel Running Query**. The database stops the statement (PostgreSQL, MySQL / MariaDB, SQL Server, Oracle; SQLite between statements), it shows *Cancelled.*, and nothing after it runs. A statement that finished before the cancel reached it keeps its result, with a note.
