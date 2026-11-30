@@ -5,12 +5,19 @@ paths:
 
 # Verification — what "done" means
 
-There is no automated test suite yet. Adding one (e.g. `@vscode/test-electron`, or plain Node tests for drivers and `splitSql`) is welcome, but discuss the approach first.
+Tests live in `test/` and run with Node's own test runner (`node:test`, `node:assert/strict`). `scripts/test.mjs` bundles each `*.test.ts` with esbuild the way the extension is built (same externals, `scripts/externals.mjs`) and runs it in the Docker `node` service; no test framework is installed. Test files are type-checked with the code (`task typecheck`, `test/tsconfig.json`) and never packaged (`.vscodeignore`).
+
+- `task test` runs `test/pure/`: code with no database, network or `vscode` (splitters, parsers, change builders, value converters, the registry's helpers). About a second.
+- `task test:db` runs `test/db/`: tests against the Docker test databases.
+- A pattern after `--` runs the files whose name contains it: `task test -- redis`.
+- A test imports from `../../src/…` and reads like the behavior it checks. Fix the code when a test finds a real bug; fix the test when it expected the wrong thing, and say which in the pull request.
+- Tests inside a real VS Code (`@vscode/test-electron`) aren't used: the UI is checked by hand (F5, below).
 
 ## Every change
 
 1. `task check` — type check plus a full build. Must pass. The pre-commit hook runs it too.
-2. `task logs -- node` — the watcher's last build finished with no `✘ [ERROR]`. After an `esbuild.mjs` change, `task restart` first.
+2. `task test` — must pass. A change to a parser, splitter, value converter, change builder or other code in `test/pure`'s reach comes with a test that fails without it.
+3. `task logs -- node` — the watcher's last build finished with no `✘ [ERROR]`. After an `esbuild.mjs` change, `task restart` first.
 
 ## Driver, `splitSql`, or value-conversion changes
 
