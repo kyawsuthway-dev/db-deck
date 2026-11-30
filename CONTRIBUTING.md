@@ -36,6 +36,8 @@ Then open the folder in VS Code and press **F5**. A second window, the **Extensi
 | `task up` / `task down` | Start / stop the watch build, test databases and test SSH server |
 | `task logs -- node` | Follow build output (`[watch] build finished`, errors) |
 | `task check` | Type check and build — run before committing (the hook does) |
+| `task test` | Run the tests that need no database (about a second); `task test -- redis` runs the files matching a name |
+| `task test:db` | Run the database tests against the test databases that are up (the others are skipped) |
 | `task npm -- install <pkg>` | Run npm in the container |
 | `task restart` | Restart the watcher — needed after editing `esbuild.mjs` |
 | `task psql` / `task mysql` / `task mssql` / `task sqlplus` / `task mongosh` / `task redis-cli` | Open a shell on a test database |

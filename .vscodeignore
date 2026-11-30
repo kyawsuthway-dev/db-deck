@@ -21,5 +21,6 @@ CLAUDE.md
 CONTRIBUTING.md
 media/**/*.md
 scripts/**
+test/**
 media/icon.svg
 media/screenshots/**

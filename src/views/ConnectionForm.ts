@@ -5,11 +5,12 @@ import { randomUUID } from 'crypto';
 import * as vscode from 'vscode';
 import type { ConnectionManager, ConnectionSecrets } from '../connectionManager';
 import { checkForm, initialValues, readValues, type FieldErrors, type FormContext, type FormValues, type KindInfo } from '../connectionForm/fields';
+import { ALL_SSL_MODES, kindInfos } from '../connectionForm/kinds';
 import { errorMessage } from '../drivers/common';
-import { DATABASE_SCOPE, DB_KINDS, offeredKinds, USES_NETWORK } from '../drivers';
+import { DB_KINDS } from '../drivers';
 import type { ConnectionsTree } from '../tree/ConnectionsTree';
 import { FormPanel, FormTabs } from './FormPanel';
-import type { ConnectionConfig, SslMode } from '../types';
+import type { ConnectionConfig } from '../types';
 
 /** Which file a Browse… button picks. */
 export type PathTarget = 'sqliteOpen' | 'sqliteCreate' | 'sshKey';
@@ -52,34 +53,6 @@ export type FormRequest =
 
 const SQLITE_FILTERS = { 'SQLite databases': ['db', 'sqlite', 'sqlite3', 'db3'], 'All files': ['*'] };
 
-/** The form's view of the database registry, so the webview needs no runtime import. */
-function kinds(): KindInfo[] {
-  return offeredKinds().map((k) => ({
-    label: k.label,
-    type: k.type,
-    defaultPort: k.defaultPort,
-    defaultUser: k.defaultUser,
-    defaultDatabase: k.defaultDatabase,
-    logo: k.logo,
-    network: USES_NETWORK[k.type],
-    database: k.databaseRequired ? 'required' : DATABASE_SCOPE[k.type],
-    defaultSsl: k.defaultSsl ?? 'off',
-    instances: !!k.instances,
-    signIns: k.signIns ?? ['password'],
-    readOnlyNote: k.readOnlyNote,
-    urlExample: k.urlExample,
-    sslModes: k.sslModes ?? ALL_SSL_MODES,
-    databaseLabel: k.databaseLabel ?? 'Database',
-    sid: !!k.sid,
-    privileges: k.privileges ?? [],
-    sshLocalPort: !!k.sshLocalPort,
-    userOptional: !!k.userOptional,
-    mongo: !!k.mongoFields,
-    databaseIndex: !!k.databaseIndex,
-  }));
-}
-
-const ALL_SSL_MODES: SslMode[] = ['off', 'require', 'no-verify'];
 
 /**
  * Add Connection and Edit Connection… as a form in an editor tab: one tab per connection being edited,
@@ -163,7 +136,7 @@ class ConnectionFormPanel extends FormPanel<FormMessage> {
     if (this.editingId && !editing) return this.dispose();
     const source = editing ?? this.copyOf;
     this.stored = source ? await this.manager.storedSecrets(source.id) : {};
-    const all = kinds();
+    const all = kindInfos();
     const kind = (source && all.find((k) => k.type === source.type)) || all.find((k) => k.network) || all[0];
     // A copy of a .env connection starts as a new connection for all workspaces (its read-only setting is kept).
     const start = this.copyOf ? { ...this.copyOf, source: undefined } : editing;
@@ -195,7 +168,7 @@ class ConnectionFormPanel extends FormPanel<FormMessage> {
     return {
       mode: this.editingId ? 'edit' : 'add',
       id: this.id,
-      kinds: kinds(),
+      kinds: kindInfos(),
       existing,
       hasSshSecret: !!this.stored.sshSecret,
       hasWorkspace: this.manager.hasWorkspace(),

@@ -414,7 +414,7 @@
     "vscode:prepublish": "npm run typecheck && node esbuild.mjs --production",
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p test",
     "package": "vsce package"
   },
   "devDependencies": {

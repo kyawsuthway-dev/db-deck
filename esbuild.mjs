@@ -1,5 +1,6 @@
 import * as esbuild from 'esbuild';
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
+import { NODE_EXTERNALS } from './scripts/externals.mjs';
 
 const production = process.argv.includes('--production');
 const watch = process.argv.includes('--watch');
@@ -72,16 +73,6 @@ const shared = {
   ...(metafile ? { metafile: true, write: false } : {}),
 };
 
-// pg-native is an optional native addon pg only loads if asked; cloudflare:sockets is for Workers only.
-// ssh2 tries its optional native crypto (sshcrypto.node) and cpu-features inside try/catch: left out of the
-// bundle, those requires fail and ssh2 uses its pure-JavaScript crypto, on every platform (core.md rule 1).
-/**
- * Never bundled. The MongoDB driver requires its optional add-ons only when their feature is used (Kerberos, AWS /
- * GCP sign-in, snappy / zstd compression, client-side encryption, SOCKS): they're native or large and left out, so
- * those features say the module is missing (phase-2 plan, M1).
- */
-const MONGODB_OPTIONAL = ['kerberos', 'snappy', '@mongodb-js/zstd', 'mongodb-client-encryption', '@aws-sdk/credential-providers', 'gcp-metadata', 'socks'];
-const NODE_EXTERNALS = ['vscode', 'pg-native', 'cloudflare:sockets', 'cpu-features', '*.node', ...MONGODB_OPTIONAL];
 
 // The extension itself, run by VS Code's Node.
 const extension = await esbuild.context({

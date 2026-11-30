@@ -14,7 +14,7 @@ A free, open-source (MIT) VS Code extension for browsing SQLite, PostgreSQL, MyS
 ## Environment
 
 - **Never run `node`, `npm`, `npx`, or `tsc` on the host.** Everything runs in the Docker Compose `node` service, through [Task](https://taskfile.dev): `task --list` shows every command.
-- `task up` starts the watch build and the test databases. `task check` type checks and builds. `task npm -- <args>` runs npm in the container.
+- `task up` starts the watch build and the test databases. `task check` type checks and builds. `task test` runs the tests that need no database, `task test:db` the database tests. `task npm -- <args>` runs npm in the container.
 - Test databases: PostgreSQL at `localhost:5432` (from the container: `postgres:5432`), user `postgres`/`postgres`; MySQL at `localhost:3306` (container: `mysql:3306`), user `root`/`mysql`; both with database `sample`. Test SSH server (for SSH tunnels) at `localhost:2222` (container: `sshd:22`), user `dbdeck`/`dbdeck`; through it the databases are `postgres:5432` and `mysql:3306`.
 - The extension itself runs in the Extension Development Host (F5 in VS Code). If you can't drive VS Code, give the person exact manual steps to check UI changes, and say what you did and didn't verify.
 
@@ -25,5 +25,5 @@ A free, open-source (MIT) VS Code extension for browsing SQLite, PostgreSQL, MyS
 - Ask before adding a dependency, changing the build, or introducing a framework.
 - Never run destructive SQL or delete Docker volumes without explicit approval.
 - Never push, open pull requests, tag, create a GitHub release, or publish unless asked. Publishing a GitHub release also publishes to the Marketplace.
-- Before finishing: `task check` passes, `CHANGELOG.md` (`## Unreleased`) lists user-visible changes, and anything you verified or couldn't verify is stated plainly.
+- Before finishing: `task check` and `task test` pass (and `task test:db` for driver changes), `CHANGELOG.md` (`## Unreleased`) lists user-visible changes, and anything you verified or couldn't verify is stated plainly.
 - If a rule in `.ai/rules/` turns out to be missing or wrong, point it out and propose the exact change rather than silently working around it.
