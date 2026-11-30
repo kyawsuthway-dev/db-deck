@@ -100,6 +100,16 @@ tasks:
             - task: typecheck
             - task: build
 
+    test:
+        desc: Run the tests that need no database — a file name pattern after --, e.g. `task test -- redis`
+        cmds:
+            - '{{.EXEC}} node scripts/test.mjs pure {{.CLI_ARGS}}'
+
+    test:db:
+        desc: Run the database tests against the running test databases (files whose database isn't up are skipped)
+        cmds:
+            - '{{.EXEC}} node scripts/test.mjs db {{.CLI_ARGS}}'
+
     check:bundle:
         desc: Check dist/extension.js loads in plain Node (catches bundling problems after dependency changes)
         cmds:
