@@ -19,6 +19,7 @@ Taskfile.yml
 AGENTS.md
 CLAUDE.md
 CONTRIBUTING.md
+SECURITY.md
 media/**/*.md
 scripts/**
 test/**

@@ -136,6 +136,7 @@ All commands are in the Command Palette under **DB Deck**.
 - **Writes happen only when you ask.** Browsing, previews and metadata only read. DB Deck writes when you run SQL that does, or when you confirm in a form: **Apply** for table edits and designs, **Run** for a SQL file, **Import**, **Insert** for mock data, **Create Table**, **Apply** in Compare Structure, or after typing a table's name for Truncate and Drop; MongoDB document edits and Redis value edits after **Apply** in the Results panel, and Redis key actions after their last step (Delete Key… asks first). Redis commands that need care (`FLUSHDB`, `FLUSHALL`, `KEYS`…) ask before anything is sent. Read-only connections refuse all of these.
 - **Query history** stores the SQL you run exactly as typed, in VS Code's local workspace storage, so it can include values you typed. It never leaves your machine; turn it off with `dbDeck.history.enabled`.
 - **Read-only** is a guard against mistakes, not a security boundary (see below). For a real guarantee, connect as a database user that can't write.
+- **Found a security problem?** Please report it privately, as [SECURITY.md](SECURITY.md) describes, not in a public issue.
 
 ## Known limitations
 
