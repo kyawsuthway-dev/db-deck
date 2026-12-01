@@ -46,5 +46,7 @@ await esbuild.build({
 copyFileSync('node_modules/sql.js/dist/sql-wasm.wasm', join(out, 'sql-wasm.wasm'));
 
 const outputs = files.map((f) => join(out, f.slice(dir.length + 1).replace(/\.ts$/, '.js')));
-const result = spawnSync(process.execPath, ['--enable-source-maps', '--test', '--test-reporter=spec', ...outputs], { stdio: 'inherit' });
+// Database test files run one at a time: run together, every service competes for the same machine and timing tests
+// (Cancel within a second) become flaky.
+const result = spawnSync(process.execPath, ['--enable-source-maps', '--test', '--test-reporter=spec', ...(kind === 'db' ? ['--test-concurrency=1'] : []), ...outputs], { stdio: 'inherit' });
 process.exit(result.status ?? 1);

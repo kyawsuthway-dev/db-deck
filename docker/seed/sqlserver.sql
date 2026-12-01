@@ -60,3 +60,7 @@ INSERT INTO value_types VALUES
    '1753-01-01 00:00:00.000', NULL, -9223372036854775808,
    NULL, NULL, N'');
 GO
+
+-- Where the database tests (task test:db) create their own per-run tables, and drop only those.
+CREATE SCHEMA dbdeck_test;
+GO
