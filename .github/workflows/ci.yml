@@ -1,0 +1,82 @@
+# Checks every pull request and every push to main the way the maintainer checks locally: type check, build, the
+# tests that need no database (`task test`), and the database tests (`task test:db`) against the same Docker Compose
+# services, started fresh, so the seeds run as on a new machine. SQL Server and Oracle (heavy) run only when asked:
+# Actions → CI → Run workflow → "Also SQL Server and Oracle".
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      heavy:
+        description: Also SQL Server and Oracle
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a pull request replaces its older run; runs on main all finish.
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Type check (code and tests)
+        run: npm run typecheck
+
+      - name: Build (production, as packaged)
+        run: node esbuild.mjs --production
+
+      - name: Tests without a database
+        run: node scripts/test.mjs pure
+
+  databases:
+    name: databases
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Services whose tests must run: a database that didn't start fails the run instead of being skipped.
+      DBDECK_TEST_REQUIRE: postgres,mysql,sshd,mongo,redis${{ inputs.heavy && ',sqlserver,oracle' || '' }}
+      PROFILES: --profile mongo --profile redis${{ inputs.heavy && ' --profile sqlserver --profile oracle' || '' }}
+      SERVICES: postgres mysql sshd mongo redis${{ inputs.heavy && ' sqlserver oracle' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The node service runs as this user, so npm ci inside it can write node_modules (as `task env` does locally).
+      - name: Write .env
+        run: printf 'UID=%s\nGID=%s\n' "$(id -u)" "$(id -g)" > .env
+
+      - name: Start the test databases (fresh volumes; waits until each one's seed has loaded)
+        run: docker compose $PROFILES up -d --build --wait --wait-timeout 900 $SERVICES
+
+      - name: Install inside the node service
+        run: docker compose run --rm -T --no-deps node npm ci
+
+      - name: Database tests
+        run: docker compose run --rm -T --no-deps -e DBDECK_TEST_REQUIRE node node scripts/test.mjs db
+
+      - name: Service logs (on failure)
+        if: failure()
+        run: docker compose $PROFILES logs --tail 100 $SERVICES

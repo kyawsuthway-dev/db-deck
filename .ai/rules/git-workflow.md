@@ -48,6 +48,7 @@ The commit type describes the change itself, not the branch prefix.
 ## Pull requests
 
 - One topic per pull request. Describe what changed, why, and how you verified it (`verification.md`); include a screenshot for UI changes.
+- CI (`.github/workflows/ci.yml`) must pass: `check` (type check, production build, `task test`) and `databases` (`task test:db` against fresh Docker test databases; a database that didn't start fails the run). Its actions are pinned to commit SHAs like the Publish workflow's.
 - Agents: never push, open pull requests, or merge without the maintainer asking.
 
 ## Releases
@@ -56,6 +57,7 @@ Version bumps (`package.json` `version`, `CHANGELOG.md` heading) follow semver a
 
 Before a release:
 
+- A CI run with **Also SQL Server and Oracle** (Actions → CI → Run workflow, on `main` or the release branch) is green.
 - `task notices` if dependencies changed since the last release, and commit `THIRD_PARTY_NOTICES.md`.
 - `npx vsce ls` (in the container) lists only runtime files: `package.json`, `README.md`, `CHANGELOG.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `dist/**` without maps, `media/icon.png`, `media/database.svg`, `media/logos/*.svg`, `media/icons/*.svg`, `syntaxes/*.json`. If `vsce` fails with a missing module, reinstall with `task npm -- ci`.
 - `task package` builds the `.vsix` without warnings, and it's installed and tried in a normal VS Code window (connect, browse, run a query, open a form and the ER diagram).

@@ -105,6 +105,7 @@ Adding a database? Follow the checklist in [`.ai/rules/architecture.md`](.ai/rul
 - Branch from `main`: `feature/…`, `bugfix/…`, `change/…`, `refactor/…`, `maintenance/…`.
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/): `feat(tree): show primary key icon`, `fix(sqlite): …`.
 - In the pull request, explain what changed, why, and how you tested it. Include a screenshot for UI changes. Add user-visible changes to `CHANGELOG.md` under `## Unreleased`.
+- CI runs on every pull request: the type check, a production build, `task test`, and `task test:db` against fresh test databases. It must pass before a merge.
 
 Details: [`.ai/rules/git-workflow.md`](.ai/rules/git-workflow.md).
 
