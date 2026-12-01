@@ -34,6 +34,10 @@ Tests live in `test/` and run with Node's own test runner (`node:test`, `node:as
 - **Services:** SQL Server needs about 2 GB of RAM and x86-64, Oracle about 2.5 GB and a 6.5 GB image: stop one (`docker compose stop sqlserver`) before starting the other on a small machine. The MongoDB service is a one-member replica set at `mongo:27017` (`directConnection=true` from other containers), users `root` and `reader` (auth database `admin`); Redis has the default user and `reader` (reads only), TLS on 6380, RedisJSON loaded. `task mssql`, `task sqlplus`, `task mongosh`, `task redis-cli` open shells. After editing a file a container mounts, recreate it only with the maintainer's approval (it deletes the container).
 - **Throwaway probes** (a quick look at a driver's behavior before writing a test) go in a scratch directory outside the repository and are never kept: write the test.
 
+## CI
+
+`.github/workflows/ci.yml` runs on every pull request and push to `main`: `check` (`npm run typecheck`, `node esbuild.mjs --production`, `node scripts/test.mjs pure`) and `databases` (the compose services with fresh volumes, started with `--wait` on their health checks, which pass only once each seed has loaded; then `scripts/test.mjs db` inside the `node` service with `DBDECK_TEST_REQUIRE` naming the services that must be up, so a database that didn't start fails instead of being skipped). SQL Server and Oracle join only in a manual run (**Run workflow**, *Also SQL Server and Oracle*). Locally, `DBDECK_TEST_REQUIRE=postgres,mysql task test:db` does the same check.
+
 ## Bundle loads
 
 After adding or upgrading a dependency, run `task check:bundle` to check the bundle loads outside VS Code. It should print `[ 'activate', 'deactivate' ]`.
