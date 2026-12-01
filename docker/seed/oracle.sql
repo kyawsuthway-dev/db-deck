@@ -114,4 +114,4 @@ END shop;
 -- Where the database tests (task test:db) create their own per-run tables, as their own user (Oracle's
 -- schemas are users), and drop only those.
 CREATE USER dbdeck_test IDENTIFIED BY dbdeck_test QUOTA UNLIMITED ON USERS;
-GRANT CREATE SESSION, CREATE TABLE TO dbdeck_test;
+GRANT CREATE SESSION, CREATE TABLE, CREATE PROCEDURE TO dbdeck_test;

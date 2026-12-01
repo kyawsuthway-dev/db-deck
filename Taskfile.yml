@@ -54,6 +54,11 @@ tasks:
         cmds:
             - docker compose --profile redis up -d redis
 
+    up:compat:
+        desc: Start the compatibility test services too (opt-in) — MongoDB without a replica set, Valkey, KeyDB
+        cmds:
+            - docker compose --profile compat up -d --wait mongo-standalone valkey keydb
+
     down:
         desc: Stop all containers (database volumes are kept)
         cmds:

@@ -77,6 +77,14 @@ export const SERVERS = {
     start: 'task up:mongo',
   },
   redis: { config: { id: 'rd', name: 'rd', type: 'redis', host: 'redis', port: 6379, ssl: 'off', database: '9' } as ConnectionConfig, password: 'DbDeck-redis-2026', start: 'task up:redis' },
+  // Compatibility services (task up:compat).
+  mongoStandalone: {
+    config: { id: 'mgs', name: 'mgs', type: 'mongodb', host: 'mongo-standalone', port: 27017, user: 'root', authSource: 'admin', ssl: 'off' } as ConnectionConfig,
+    password: 'DbDeck-mongo-2026',
+    start: 'task up:compat',
+  },
+  valkey: { config: { id: 'vk', name: 'vk', type: 'redis', host: 'valkey', port: 6379, ssl: 'off', database: '9' } as ConnectionConfig, password: 'DbDeck-valkey-2026', start: 'task up:compat' },
+  keydb: { config: { id: 'kd', name: 'kd', type: 'redis', host: 'keydb', port: 6379, ssl: 'off', database: '9' } as ConnectionConfig, password: 'DbDeck-keydb-2026', start: 'task up:compat' },
 } as const;
 
 /** The test SSH server: through it the databases are reachable by the same host names. */
