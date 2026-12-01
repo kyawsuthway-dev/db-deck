@@ -402,7 +402,8 @@ export class OracleDriver implements Driver {
       await conn.commit();
     } catch (err) {
       await conn.rollback().catch(() => {});
-      throw oracleError(err);
+      // A conflict stays a ChangeConflict, so Save offers Discard Changes and Reload as for the other databases.
+      throw err instanceof ChangeConflict ? err : oracleError(err);
     } finally {
       await conn.close().catch(() => {});
     }

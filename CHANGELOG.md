@@ -5,6 +5,7 @@
 ### Fixed
 
 - **Table Designer** marks a type, default or CHECK condition that ends in `;` as an error, instead of letting the database reject the change.
+- **Oracle:** saving table edits that conflict with someone else's change now offers **Discard Changes and Reload**, as on the other databases, instead of a plain error.
 
 ## 0.4.0 — 2026-11-29
 
