@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.1 — 2026-12-01
+
 ### Fixed
 
 - **Table Designer** marks a type, default or CHECK condition that ends in `;` as an error, instead of letting the database reject the change.
