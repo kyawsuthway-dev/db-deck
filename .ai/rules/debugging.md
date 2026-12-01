@@ -25,7 +25,7 @@ Gather evidence before changing code. One measurement beats ten guesses. If a fi
 | Extension runtime error       | Debug Console of the window that pressed F5; Output → "Extension Host" in the dev window. Ask the user to paste it.              |
 | Command / menu not showing    | `package.json` `contributes` + `when` clause vs the item's `contextValue`; Developer: Inspect Context Keys in the dev window       |
 | Results webview               | Developer: Open Webview Developer Tools in the dev window (console errors, CSP violations, DOM)                                   |
-| Driver / SQL behavior         | A plain-Node smoke script against the Docker DBs (`verification.md`) — reproduces without VS Code                                 |
+| Driver / SQL behavior         | A database test (`task test:db -- <name>`) or a throwaway probe against the Docker DBs (`verification.md`) — reproduces without VS Code |
 | Database state                | `task psql`, `task mysql` (read-only queries)                                                                                      |
 | Container / permissions       | `docker compose ps -a`, `docker compose logs <service>`, `id`, `stat -c '%u:%g' <path>`                                           |
 
