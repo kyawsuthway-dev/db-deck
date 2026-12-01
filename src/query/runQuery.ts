@@ -9,7 +9,8 @@ import { CollectionViews, type CollectionSource } from '../document/collectionVi
 import { KeyViews } from '../keyvalue/keyView';
 import { splitSql, stripLeadingComments } from './splitSql';
 
-const FILE_CONNECTIONS_KEY = 'dbDeck.documentConnections';
+/** Which connection each saved editor file runs on (renamed from `dbDeck.documentConnections` by `storage.ts`). */
+const FILE_CONNECTIONS_KEY = 'dbDeck.editorConnections';
 /** Hidden table-view columns, by connection and table: `{ [key]: names }`. */
 const HIDDEN_COLUMNS_KEY = 'dbDeck.hiddenColumns';
 

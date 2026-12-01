@@ -31,8 +31,16 @@ import { MockForms } from './views/MockForm';
 import { RunScriptForms } from './views/RunScriptForm';
 import { TableDesignForms } from './views/TableDesignForm';
 import { ResultsPanel } from './views/ResultsPanel';
+import { migrateStore } from './storage';
 
-export function activate(context: vscode.ExtensionContext) {
+export async function activate(context: vscode.ExtensionContext) {
+  // Stored data is brought up to date before any service reads it. A failure leaves it as it was (the next activation
+  // tries again); DB Deck still starts.
+  for (const [store, kind] of [[context.globalState, 'global'], [context.workspaceState, 'workspace']] as const) {
+    await migrateStore(store, kind).catch((err: unknown) => {
+      void vscode.window.showWarningMessage(`DB Deck couldn’t update its stored data (${errorMessage(err)}). It tries again the next time it starts; until then, editors may need to be linked to their connection again.`);
+    });
+  }
   // Database kinds still being built (DbKind.hidden) are offered only in the Extension Development Host.
   offerHiddenKinds(context.extensionMode === vscode.ExtensionMode.Development);
   const envConnections = new EnvConnections(context);
