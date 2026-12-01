@@ -4,6 +4,8 @@
 # container on every start (nothing secret is kept in the repository). The image's own entrypoint then runs the seed
 # (docker/seed/mongo.js) on a new volume, without --replSet, and the health check starts the replica set.
 set -e
+# A restarted (not recreated) container still has the last start's files, the key file read-only.
+rm -f /tmp/mongo-keyfile /tmp/mongo.key /tmp/mongo.crt /tmp/mongo.pem
 openssl rand -base64 756 > /tmp/mongo-keyfile
 openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=localhost" \
   -addext "subjectAltName=DNS:localhost,DNS:mongo,IP:127.0.0.1" \
