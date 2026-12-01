@@ -1,5 +1,5 @@
 import type oracledbType from 'oracledb';
-import { execAsBlock, splitSql, sqlPlusCommand } from '../query/splitSql';
+import { execAsBlock, splitSql, sqlPlusCommand, withoutTerminator } from '../query/splitSql';
 import { localForward, type LocalForward } from '../ssh/localForward';
 import { parseOraclePlan, readingStatement } from '../tools/plan';
 import type {
@@ -529,7 +529,8 @@ export class OracleDriver implements Driver {
       return await runScriptStatements(
         statements,
         { ...options, transaction: true },
-        async (sql) => {
+        async (statement) => {
+          const sql = withoutTerminator(statement);
           try {
             return (await conn.execute(sql, [], { autoCommit: false })).rowsAffected;
           } catch (err) {

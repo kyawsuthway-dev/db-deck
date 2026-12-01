@@ -446,6 +446,15 @@ export function execAsBlock(statement: string): string | undefined {
   return m && m[1].trim() ? `BEGIN ${m[1].trim()}; END;` : undefined;
 }
 
+/**
+ * Oracle: a statement as the database takes it, without the `;` that ends plain SQL (only 23ai accepts one), keeping a
+ * PL/SQL unit's `END;`. The DDL builders end statements with `;` so their previews read as a script.
+ */
+export function withoutTerminator(statement: string): string {
+  const parts = splitSql(statement, 'oracle');
+  return parts.length === 1 ? parts[0] : statement;
+}
+
 /** Strips leading whitespace and comments, e.g. to look at a statement's first keyword. */
 export function stripLeadingComments(sql: string): string {
   return sql.replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/, '');

@@ -21,7 +21,7 @@ Tests live in `test/` and run with Node's own test runner (`node:test`, `node:as
 
 ## Driver changes: the database tests
 
-`task test:db` runs `test/db/` against the Docker test databases. Each database's file checks its service first and skips its tests, saying how to start it, when it isn't running: `task up` covers PostgreSQL, MySQL and the SSH server (SQLite uses a file in `/tmp`); `task up:mongo`, `task up:redis`, `task up:sqlserver` and `task up:oracle` add the opt-in ones. Run `task test:db` after any driver change, with that database's service up.
+`task test:db` runs `test/db/` against the Docker test databases. Each database's file checks its service first and skips its tests, saying how to start it, when it isn't running: `task up` covers PostgreSQL, MySQL and the SSH server (SQLite uses a file in `/tmp`); `task up:mongo`, `task up:redis`, `task up:sqlserver` and `task up:oracle` add the opt-in ones, and `task up:compat` the compatibility services (`test/db/compat.test.ts`: MongoDB without a replica set, Valkey, KeyDB). Run `task test:db` after any driver change, with that database's service up.
 
 - **One suite for every SQL database** (`test/db/sqlSuite.ts`): browsing the seed, statements until the first error, table pages with filter / sort / count and the one-statement guard, edits with the conflict check, dump → restore, Import CSV naming the failing line, Design Table, Cancel, read-only connections, Explain and the Server panel. Each database's file adds its own: exact values (`value_types`), GO batches, PL/SQL. MongoDB, Redis and SSH tunnels have their own files.
 - **Test data.** Seeds end every run as they started: tests only read them. Writes go to the test space only:

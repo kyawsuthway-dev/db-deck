@@ -137,6 +137,44 @@ services:
       interval: 5s
       start_period: 30s
 
+  # Compatibility checks (opt-in, `task up:compat`): MongoDB without a replica set (no transactions, so edits run one
+  # by one), and Valkey and KeyDB (Redis's protocol). No seeds: their tests make only their own per-run data.
+  mongo-standalone:
+    image: mongo:8
+    profiles: ["compat"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: DbDeck-mongo-2026
+    ports:
+      - "27018:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "-u", "root", "-p", "DbDeck-mongo-2026", "--eval", "db.adminCommand('ping').ok"]
+      interval: 3s
+      retries: 60
+
+  valkey:
+    image: valkey/valkey:8
+    profiles: ["compat"]
+    command: ["valkey-server", "--requirepass", "DbDeck-valkey-2026"]
+    ports:
+      - "6390:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli -a DbDeck-valkey-2026 --no-auth-warning ping | grep -qx PONG"]
+      interval: 3s
+      retries: 60
+
+  # KeyDB publishes x86-64 images only.
+  keydb:
+    image: eqalpha/keydb:x86_64_v6.3.4
+    profiles: ["compat"]
+    command: ["keydb-server", "--requirepass", "DbDeck-keydb-2026"]
+    ports:
+      - "6391:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "keydb-cli -a DbDeck-keydb-2026 --no-auth-warning ping | grep -qx PONG"]
+      interval: 3s
+      retries: 60
+
   # Test SSH server, for the SSH tunnel. Log in as dbdeck/dbdeck at localhost:2222;
   # through it, the databases are postgres:5432, mysql:3306, sqlserver:1433, oracle:1521, mongo:27017 and redis:6379.
   sshd:

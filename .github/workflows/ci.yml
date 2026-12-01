@@ -56,9 +56,9 @@ jobs:
     timeout-minutes: 30
     env:
       # Services whose tests must run: a database that didn't start fails the run instead of being skipped.
-      DBDECK_TEST_REQUIRE: postgres,mysql,sshd,mongo,redis${{ inputs.heavy && ',sqlserver,oracle' || '' }}
-      PROFILES: --profile mongo --profile redis${{ inputs.heavy && ' --profile sqlserver --profile oracle' || '' }}
-      SERVICES: postgres mysql sshd mongo redis${{ inputs.heavy && ' sqlserver oracle' || '' }}
+      DBDECK_TEST_REQUIRE: postgres,mysql,sshd,mongo,redis,mongo-standalone,valkey,keydb${{ inputs.heavy && ',sqlserver,oracle' || '' }}
+      PROFILES: --profile mongo --profile redis --profile compat${{ inputs.heavy && ' --profile sqlserver --profile oracle' || '' }}
+      SERVICES: postgres mysql sshd mongo redis mongo-standalone valkey keydb${{ inputs.heavy && ' sqlserver oracle' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

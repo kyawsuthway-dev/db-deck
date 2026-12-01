@@ -452,7 +452,8 @@ export class RedisDriver implements KeyValueDriver {
     const pairs = Array.isArray(reply) ? reply : [];
     for (let i = 0; i + 1 < pairs.length; i += 2) {
       const label = keyText(pairs[i] as Uint8Array);
-      const value = bytesText(pairs[i + 1] as Uint8Array).text;
+      // Usually text, but not always: KeyDB answers tls-allowlist with an empty list.
+      const value = cellOf(pairs[i + 1], new Set()) ?? '';
       items.push({ label, value: secretSetting(label) && value !== '' ? '(hidden)' : value });
     }
     return items.sort((a, b) => a.label.localeCompare(b.label));

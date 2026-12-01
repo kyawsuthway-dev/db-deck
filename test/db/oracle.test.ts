@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createSqlDriver } from '../../src/drivers';
-import { cleanup, service, SERVERS } from '../helpers';
+import { cleanup, RUN, service, SERVERS } from '../helpers';
 import { sqlSuite } from './sqlSuite';
 
 const { config, password, start } = SERVERS.oracle;
@@ -8,6 +8,23 @@ const later = cleanup();
 
 /** The test user that owns this run's tables (Oracle's schemas are users), made through `system` when missing. */
 const TEST_USER = { user: 'dbdeck_test', password: 'dbdeck_test' };
+const SYS_PASSWORD = 'DbDeck-ora-2026';
+
+let ensured: Promise<void> | undefined;
+/** Creates the test user when it's missing (as the seed does on a new volume). */
+const ensureTestUser = () =>
+  (ensured ??= (async () => {
+    const system = createSqlDriver({ ...config, user: 'system' }, SYS_PASSWORD);
+    try {
+      const results = await system.query(
+        `CREATE USER IF NOT EXISTS ${TEST_USER.user} IDENTIFIED BY ${TEST_USER.password} QUOTA UNLIMITED ON USERS;\nGRANT CREATE SESSION, CREATE TABLE, CREATE PROCEDURE TO ${TEST_USER.user}`,
+      );
+      assert.ok(results.every((r) => !r.error), JSON.stringify(results.find((r) => r.error)));
+    } finally {
+      await system.close();
+    }
+  })());
+const testUser = () => createSqlDriver({ ...config, user: TEST_USER.user }, TEST_USER.password);
 
 sqlSuite({
   label: 'Oracle',
@@ -15,18 +32,8 @@ sqlSuite({
   config,
   password,
   server: { host: 'oracle', port: 1521, start },
-  prepare: async () => {
-    const system = createSqlDriver({ ...config, user: 'system' }, 'DbDeck-ora-2026');
-    try {
-      const results = await system.query(
-        `CREATE USER IF NOT EXISTS ${TEST_USER.user} IDENTIFIED BY ${TEST_USER.password} QUOTA UNLIMITED ON USERS;\nGRANT CREATE SESSION, CREATE TABLE TO ${TEST_USER.user}`,
-      );
-      assert.ok(results.every((r) => !r.error), JSON.stringify(results.find((r) => r.error)));
-    } finally {
-      await system.close();
-    }
-  },
-  writer: () => createSqlDriver({ ...config, user: TEST_USER.user }, TEST_USER.password),
+  prepare: ensureTestUser,
+  writer: testUser,
   types: { int: 'NUMBER(10)', text: 'VARCHAR2(50)', decimal: 'NUMBER(10,2)' },
   slow: 'SELECT COUNT(*) FROM all_objects a, all_objects b',
   analyze: false,
@@ -59,4 +66,22 @@ ora.test('Oracle: PL/SQL runs whole and DBMS_OUTPUT shows with the results', asy
   const results = await d.query("BEGIN\n  DBMS_OUTPUT.PUT_LINE('hi; there');\nEND;\n/\nSELECT 1 FROM dual");
   assert.equal(results.length, 2);
   assert.ok(results[0].messages?.some((m) => m.includes('hi; there')));
+});
+
+ora.test('Oracle: Connect as SYSDBA', async () => {
+  const d = createSqlDriver({ ...config, user: 'sys', privilege: 'SYSDBA' }, SYS_PASSWORD);
+  later(() => d.close());
+  const [r] = await d.query("SELECT SYS_CONTEXT('USERENV', 'ISDBA') FROM dual");
+  assert.equal(r.rows[0][0], 'TRUE');
+});
+
+ora.test('Oracle: a unit with an error shows its compilation errors', async () => {
+  await ensureTestUser();
+  const d = testUser();
+  later(() => d.close());
+  const name = `p_${RUN}`;
+  // Dropped at the end: only the procedure this run created.
+  later(() => d.query(`DROP PROCEDURE ${name}`));
+  const [r] = await d.query(`CREATE OR REPLACE PROCEDURE ${name} AS\nBEGIN\n  no_such_thing;\nEND;\n/`);
+  assert.ok(r.messages?.some((m) => /PLS-00201|no_such_thing/i.test(m)), JSON.stringify(r));
 });
