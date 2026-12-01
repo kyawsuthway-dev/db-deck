@@ -26,8 +26,14 @@ export function reachable(host: string, port: number, ms = 1000): Promise<boolea
 }
 
 /**
- * Tests that need one database service: each is skipped, with how to start it, when the service doesn't answer. The
- * check runs once, at the first test.
+ * Service host names that must be up (`DBDECK_TEST_REQUIRE=postgres,mysql,…`, set by CI): their tests fail instead of
+ * being skipped, so a database that didn't start can't turn a run green.
+ */
+const REQUIRED = new Set((process.env.DBDECK_TEST_REQUIRE ?? '').split(',').map((s) => s.trim()).filter(Boolean));
+
+/**
+ * Tests that need one database service: each is skipped, with how to start it, when the service doesn't answer (or
+ * fails, when the run requires that service). The check runs once, at the first test.
  */
 export function service(label: string, host: string, port: number, start: string) {
   let up: Promise<boolean> | undefined;
@@ -36,6 +42,7 @@ export function service(label: string, host: string, port: number, start: string
     test(name: string, fn: (t: TestContext) => Promise<void> | void): void {
       test(name, async (t) => {
         if (!(await ready())) {
+          if (REQUIRED.has(host)) throw new Error(`${label} isn't running, and this run requires it (DBDECK_TEST_REQUIRE).`);
           t.skip(`${label} isn't running (${start})`);
           return;
         }
