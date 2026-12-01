@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { codeAt, execAsBlock, splitBatches, splitSql, splitSqlRanges, sqlPlusCommand, statementAt, stripLeadingComments } from '../../src/query/splitSql';
+import { codeAt, execAsBlock, splitBatches, splitSql, splitSqlRanges, sqlPlusCommand, statementAt, stripLeadingComments, withoutTerminator } from '../../src/query/splitSql';
 import type { SqlDbType } from '../../src/types';
 
 const split = (dialect: SqlDbType) => (sql: string, want: string[]) => assert.deepEqual(splitSql(sql, dialect), want, JSON.stringify(sql));
@@ -78,6 +78,14 @@ describe('splitSql — dialect specifics', () => {
     assert.equal(sqlPlusCommand('SELECT 1 FROM dual'), undefined);
     assert.equal(execAsBlock('EXEC p(1)'), 'BEGIN p(1); END;');
     assert.equal(execAsBlock('SELECT 1 FROM dual'), undefined);
+  });
+
+  test('oracle: a built statement loses its `;` (only 23ai accepts one), a PL/SQL unit keeps it', () => {
+    assert.equal(withoutTerminator('CREATE TABLE "T" (\n  "ID" NUMBER(10)\n);'), 'CREATE TABLE "T" (\n  "ID" NUMBER(10)\n)');
+    assert.equal(withoutTerminator("COMMENT ON TABLE t IS 'a;b';"), "COMMENT ON TABLE t IS 'a;b'");
+    assert.equal(withoutTerminator('SELECT 1 FROM dual'), 'SELECT 1 FROM dual');
+    assert.equal(withoutTerminator('BEGIN NULL; END;'), 'BEGIN NULL; END;');
+    assert.equal(withoutTerminator('CREATE OR REPLACE PROCEDURE p IS BEGIN NULL; END;'), 'CREATE OR REPLACE PROCEDURE p IS BEGIN NULL; END;');
   });
 });
 
