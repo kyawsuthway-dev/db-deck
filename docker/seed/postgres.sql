@@ -23,3 +23,6 @@ INSERT INTO orders (customer_id, total, status) VALUES
   (3, 1200.00, 'shipped');
 
 CREATE VIEW paid_orders AS SELECT * FROM orders WHERE status = 'paid';
+
+-- Where the database tests (task test:db) create their own per-run tables, and drop only those.
+CREATE SCHEMA dbdeck_test;
