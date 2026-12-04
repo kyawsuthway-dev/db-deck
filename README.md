@@ -4,8 +4,6 @@ A free, open-source database client for VS Code. Browse local and remote databas
 
 **SQLite · PostgreSQL · MySQL · MariaDB · SQL Server · Azure SQL · Oracle · MongoDB · Redis** — no native modules, so it runs the same on Windows, macOS, Linux, WSL and remote hosts.
 
-> **Preview:** DB Deck is new. It's used daily, but expect rough edges; please [report what you find](https://github.com/kyawsuthway-dev/db-deck/issues).
-
 ![Browsing a table in DB Deck](media/screenshots/table-view.png)
 
 ## Features
@@ -148,7 +146,7 @@ All commands are in the Command Palette under **DB Deck**.
 - **Read-only:** PostgreSQL and MySQL start each session read-only, but SQL can turn that off again (`SET`, `BEGIN READ WRITE`, `START TRANSACTION READ WRITE`), and the database decides what functions with side effects may do. SQLite runs with `PRAGMA query_only` and never writes the file back.
 - **Oracle** needs Oracle Database 12.1 or newer. node-oracledb's Thin mode doesn't support Native Network Encryption, Kerberos or old 10G password verifiers (use TCPS, and a password set on 11g or later). Values are shown exactly as Oracle stores them (`NUMBER` with every digit, `TIMESTAMP(9)`, intervals), except timestamps stored with a region name (`Europe/Paris`), which show in UTC, and large numbers inside `JSON` values, which the grid rounds (dumps keep them). Oracle stores an empty string as NULL. Tested on Oracle 23ai and 18c; 12c, and TCPS against a real wallet-configured server, haven't been tested yet. **Read-only** Oracle connections run only SELECT and WITH: a PL/SQL block could call a procedure that writes.
 - **SQL Server** needs SQL Server 2017 or newer, or Azure SQL Database (Azure SQL Managed Instance should work but isn't tested). Values are shown exactly as SQL Server stores them, including `decimal(38,…)`, `money`, `datetime2(7)` and `datetimeoffset` with its offset. **Read-only** SQL Server connections run only statements DB Deck recognizes as reading (SELECT, WITH, DECLARE, SET, PRINT, IF / WHILE blocks): `EXEC` and anything that may write is refused before it's sent. A function can't write in SQL Server, but this is still a guard against mistakes, not a security boundary.
-- **Microsoft Entra ID** sign-in (Azure SQL) is new and hasn't been tested against every Azure setup yet: please [report](https://github.com/kyawsuthway-dev/db-deck/issues) what doesn't work. Windows (NTLM) and Kerberos sign-in aren't supported yet.
+- **Microsoft Entra ID** sign-in (Azure SQL) hasn't been tested yet: please [report](https://github.com/kyawsuthway-dev/db-deck/issues) what doesn't work. Windows (NTLM) and Kerberos sign-in aren't supported yet.
 - **Switch Database…** reconnects, so it asks first when the connection is open: an open transaction ends.
 
 ### Connections
@@ -211,6 +209,10 @@ All commands are in the Command Palette under **DB Deck**.
 ## Contributing
 
 Contributions are welcome. You only need Docker, [Task](https://taskfile.dev) and VS Code — no local Node.js. See [CONTRIBUTING.md](CONTRIBUTING.md) to get set up in one command (`task setup`).
+
+## Trademarks
+
+PostgreSQL, MySQL, MariaDB, SQL Server, Azure SQL, Oracle, MongoDB, Redis, Valkey, KeyDB and SQLite are trademarks of their respective owners. DB Deck is an independent project, not affiliated with or endorsed by any of them.
 
 ## License
 
