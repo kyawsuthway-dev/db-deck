@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.0.0 — 2026-12-04
+
+### Changed
+
+- **DB Deck is no longer a preview.** Setting names, command ids and stored data stay compatible across 1.x: anything renamed keeps working.
+
 ## 0.4.1 — 2026-12-01
 
 ### Fixed
